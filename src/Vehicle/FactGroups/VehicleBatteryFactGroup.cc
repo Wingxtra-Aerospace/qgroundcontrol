@@ -61,6 +61,8 @@ static BatteryConfiguration _resolveBatteryConfiguration(Vehicle *vehicle, uint8
 
     BatteryIndicatorSettings *const batteryIndicatorSettings = SettingsManager::instance()->batteryIndicatorSettings();
     const int cellCountOverride = batteryIndicatorSettings->cellCountOverride()->rawValue().toInt();
+    const double fullCellVoltageOverride = batteryIndicatorSettings->fullCellVoltageOverride()->rawValue().toDouble();
+    const double emptyCellVoltageOverride = batteryIndicatorSettings->emptyCellVoltageOverride()->rawValue().toDouble();
     if (cellCountOverride > 0) {
         config.cellCount = cellCountOverride;
     }
@@ -77,10 +79,14 @@ static BatteryConfiguration _resolveBatteryConfiguration(Vehicle *vehicle, uint8
         if (config.cellCount <= 0) {
             config.cellCount = detectedCellCount;
         }
-        if (_tryGetParameterDouble(vehicle, px4FullCellVoltageParam, px4FullCellVoltage)) {
+        if ((config.cellCount > 0) && _isValidPositiveDouble(fullCellVoltageOverride)) {
+            config.fullPackVoltage = fullCellVoltageOverride * static_cast<double>(config.cellCount);
+        } else if (_tryGetParameterDouble(vehicle, px4FullCellVoltageParam, px4FullCellVoltage)) {
             config.fullPackVoltage = px4FullCellVoltage * static_cast<double>(config.cellCount);
         }
-        if (_tryGetParameterDouble(vehicle, px4EmptyCellVoltageParam, px4EmptyCellVoltage)) {
+        if ((config.cellCount > 0) && _isValidPositiveDouble(emptyCellVoltageOverride)) {
+            config.emptyPackVoltage = emptyCellVoltageOverride * static_cast<double>(config.cellCount);
+        } else if (_tryGetParameterDouble(vehicle, px4EmptyCellVoltageParam, px4EmptyCellVoltage)) {
             config.emptyPackVoltage = px4EmptyCellVoltage * static_cast<double>(config.cellCount);
         }
         return config;
@@ -90,10 +96,14 @@ static BatteryConfiguration _resolveBatteryConfiguration(Vehicle *vehicle, uint8
         if (config.cellCount <= 0) {
             config.cellCount = detectedCellCount;
         }
-        if (_tryGetParameterDouble(vehicle, QStringLiteral("BAT1_V_CHARGED"), px4FullCellVoltage)) {
+        if ((config.cellCount > 0) && _isValidPositiveDouble(fullCellVoltageOverride)) {
+            config.fullPackVoltage = fullCellVoltageOverride * static_cast<double>(config.cellCount);
+        } else if (_tryGetParameterDouble(vehicle, QStringLiteral("BAT1_V_CHARGED"), px4FullCellVoltage)) {
             config.fullPackVoltage = px4FullCellVoltage * static_cast<double>(config.cellCount);
         }
-        if (_tryGetParameterDouble(vehicle, QStringLiteral("BAT1_V_EMPTY"), px4EmptyCellVoltage)) {
+        if ((config.cellCount > 0) && _isValidPositiveDouble(emptyCellVoltageOverride)) {
+            config.emptyPackVoltage = emptyCellVoltageOverride * static_cast<double>(config.cellCount);
+        } else if (_tryGetParameterDouble(vehicle, QStringLiteral("BAT1_V_EMPTY"), px4EmptyCellVoltage)) {
             config.emptyPackVoltage = px4EmptyCellVoltage * static_cast<double>(config.cellCount);
         }
         return config;
@@ -114,6 +124,14 @@ static BatteryConfiguration _resolveBatteryConfiguration(Vehicle *vehicle, uint8
         config.cellCount = apmCellCount;
     }
 
+    if ((config.cellCount > 0) && _isValidPositiveDouble(fullCellVoltageOverride)) {
+        config.fullPackVoltage = fullCellVoltageOverride * static_cast<double>(config.cellCount);
+    }
+
+    if ((config.cellCount > 0) && _isValidPositiveDouble(emptyCellVoltageOverride)) {
+        config.emptyPackVoltage = emptyCellVoltageOverride * static_cast<double>(config.cellCount);
+    }
+
     const bool isVTOLVehicle = QGCMAVLink::isVTOL(vehicle->vehicleType());
     const bool isFixedWingVehicle = vehicle->vehicleType() == MAV_TYPE_FIXED_WING;
 
@@ -130,15 +148,19 @@ static BatteryConfiguration _resolveBatteryConfiguration(Vehicle *vehicle, uint8
         emptyVoltageParams = QStringList{QStringLiteral("MOT_BAT_VOLT_MIN"), QStringLiteral("Q_M_BAT_VOLT_MIN"), QStringLiteral("FWD_BAT_VOLT_MIN")};
     }
 
-    for (const QString &paramName : fullVoltageParams) {
-        if (_tryGetParameterDouble(vehicle, paramName, config.fullPackVoltage)) {
-            break;
+    if (!_isValidPositiveDouble(config.fullPackVoltage)) {
+        for (const QString &paramName : fullVoltageParams) {
+            if (_tryGetParameterDouble(vehicle, paramName, config.fullPackVoltage)) {
+                break;
+            }
         }
     }
 
-    for (const QString &paramName : emptyVoltageParams) {
-        if (_tryGetParameterDouble(vehicle, paramName, config.emptyPackVoltage)) {
-            break;
+    if (!_isValidPositiveDouble(config.emptyPackVoltage)) {
+        for (const QString &paramName : emptyVoltageParams) {
+            if (_tryGetParameterDouble(vehicle, paramName, config.emptyPackVoltage)) {
+                break;
+            }
         }
     }
 
@@ -374,6 +396,14 @@ VehicleBatteryFactGroup *VehicleBatteryFactGroup::_findOrAddBatteryGroupById(Veh
                                     [vehicle, newBatteryGroup](const QVariant &) {
                                         _refreshDerivedBatteryFacts(vehicle, newBatteryGroup);
                                     });
+            (void) QObject::connect(SettingsManager::instance()->batteryIndicatorSettings()->fullCellVoltageOverride(), &Fact::rawValueChanged, newBatteryGroup,
+                                    [vehicle, newBatteryGroup](const QVariant &) {
+                                        _refreshDerivedBatteryFacts(vehicle, newBatteryGroup);
+                                    });
+            (void) QObject::connect(SettingsManager::instance()->batteryIndicatorSettings()->emptyCellVoltageOverride(), &Fact::rawValueChanged, newBatteryGroup,
+                                    [vehicle, newBatteryGroup](const QVariant &) {
+                                        _refreshDerivedBatteryFacts(vehicle, newBatteryGroup);
+                                    });
             return newBatteryGroup;
         } else if (listBatteryId == batteryId) {
             return group;
@@ -390,6 +420,14 @@ VehicleBatteryFactGroup *VehicleBatteryFactGroup::_findOrAddBatteryGroupById(Veh
                                 }
                             });
     (void) QObject::connect(SettingsManager::instance()->batteryIndicatorSettings()->cellCountOverride(), &Fact::rawValueChanged, newBatteryGroup,
+                            [vehicle, newBatteryGroup](const QVariant &) {
+                                _refreshDerivedBatteryFacts(vehicle, newBatteryGroup);
+                            });
+    (void) QObject::connect(SettingsManager::instance()->batteryIndicatorSettings()->fullCellVoltageOverride(), &Fact::rawValueChanged, newBatteryGroup,
+                            [vehicle, newBatteryGroup](const QVariant &) {
+                                _refreshDerivedBatteryFacts(vehicle, newBatteryGroup);
+                            });
+    (void) QObject::connect(SettingsManager::instance()->batteryIndicatorSettings()->emptyCellVoltageOverride(), &Fact::rawValueChanged, newBatteryGroup,
                             [vehicle, newBatteryGroup](const QVariant &) {
                                 _refreshDerivedBatteryFacts(vehicle, newBatteryGroup);
                             });

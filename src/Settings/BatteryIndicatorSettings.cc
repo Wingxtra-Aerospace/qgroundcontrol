@@ -46,6 +46,24 @@ DECLARE_SETTINGSFACT_NO_FUNC(BatteryIndicatorSettings, cellCountOverride)
     return _cellCountOverrideFact;
 }
 
+DECLARE_SETTINGSFACT_NO_FUNC(BatteryIndicatorSettings, fullCellVoltageOverride)
+{
+    if (!_fullCellVoltageOverrideFact) {
+        _fullCellVoltageOverrideFact = _createSettingsFact(fullCellVoltageOverrideName);
+        connect(_fullCellVoltageOverrideFact, &SettingsFact::rawValueChanged, this, &BatteryIndicatorSettings::_fullCellVoltageOverrideChanged);
+    }
+    return _fullCellVoltageOverrideFact;
+}
+
+DECLARE_SETTINGSFACT_NO_FUNC(BatteryIndicatorSettings, emptyCellVoltageOverride)
+{
+    if (!_emptyCellVoltageOverrideFact) {
+        _emptyCellVoltageOverrideFact = _createSettingsFact(emptyCellVoltageOverrideName);
+        connect(_emptyCellVoltageOverrideFact, &SettingsFact::rawValueChanged, this, &BatteryIndicatorSettings::_emptyCellVoltageOverrideChanged);
+    }
+    return _emptyCellVoltageOverrideFact;
+}
+
 // Change handlers for thresholds
 void BatteryIndicatorSettings::_threshold1Changed() {
     validateThreshold1(); // Call validation when threshold1 value changes
@@ -57,6 +75,14 @@ void BatteryIndicatorSettings::_threshold2Changed() {
 
 void BatteryIndicatorSettings::_cellCountOverrideChanged() {
     validateCellCountOverride();
+}
+
+void BatteryIndicatorSettings::_fullCellVoltageOverrideChanged() {
+    validateFullCellVoltageOverride();
+}
+
+void BatteryIndicatorSettings::_emptyCellVoltageOverrideChanged() {
+    validateEmptyCellVoltageOverride();
 }
 
 // Validate threshold1 value
@@ -74,6 +100,16 @@ void BatteryIndicatorSettings::validateThreshold2() {
 void BatteryIndicatorSettings::validateCellCountOverride() {
     int value = cellCountOverride()->rawValue().toInt();
     setCellCountOverride(value);
+}
+
+void BatteryIndicatorSettings::validateFullCellVoltageOverride() {
+    const double value = fullCellVoltageOverride()->rawValue().toDouble();
+    setFullCellVoltageOverride(value);
+}
+
+void BatteryIndicatorSettings::validateEmptyCellVoltageOverride() {
+    const double value = emptyCellVoltageOverride()->rawValue().toDouble();
+    setEmptyCellVoltageOverride(value);
 }
 
 // Set threshold1 with validation
@@ -119,4 +155,34 @@ void BatteryIndicatorSettings::setCellCountOverride(int value) {
     } else {
         cellCountOverride()->setRawValue(value);
     }
+}
+
+void BatteryIndicatorSettings::setFullCellVoltageOverride(double value) {
+    if (value < 0.0) {
+        value = 0.0;
+    } else if (value > 10.0) {
+        value = 10.0;
+    }
+
+    const double emptyValue = emptyCellVoltageOverride()->rawValue().toDouble();
+    if ((value > 0.0) && (emptyValue > 0.0) && (value <= emptyValue)) {
+        value = qMin(10.0, emptyValue + 0.01);
+    }
+
+    fullCellVoltageOverride()->setRawValue(value);
+}
+
+void BatteryIndicatorSettings::setEmptyCellVoltageOverride(double value) {
+    if (value < 0.0) {
+        value = 0.0;
+    } else if (value > 10.0) {
+        value = 10.0;
+    }
+
+    const double fullValue = fullCellVoltageOverride()->rawValue().toDouble();
+    if ((value > 0.0) && (fullValue > 0.0) && (value >= fullValue)) {
+        value = qMax(0.0, fullValue - 0.01);
+    }
+
+    emptyCellVoltageOverride()->setRawValue(value);
 }

@@ -29,6 +29,22 @@
             "shortDesc": "Battery cell count override. Set to 0 for auto detection.",
             "type": "uint32",
             "default": 0
+        },
+        {
+            "name": "fullCellVoltageOverride",
+            "shortDesc": "Battery full cell voltage override for displayed operating percentage. Set to 0 for auto detection.",
+            "type": "double",
+            "decimalPlaces": 2,
+            "default": 0,
+            "units": "V"
+        },
+        {
+            "name": "emptyCellVoltageOverride",
+            "shortDesc": "Battery empty cell voltage override for displayed operating percentage. Set to 0 for auto detection.",
+            "type": "double",
+            "decimalPlaces": 2,
+            "default": 0,
+            "units": "V"
         }
     ]
 }

@@ -411,7 +411,63 @@ Item {
                     Layout.fillWidth:   true
                     wrapMode:           Text.WordWrap
                     color:              qgcPal.text
-                    text:               qsTr("Set to 0 for Auto. Enter a manual series cell count like 12 for a 12S battery when the vehicle does not report one.")
+                    Layout.preferredWidth: 1
+                    text:               qsTr("Set to 0 for Auto. Use a manual value such as 12 for a 12S pack only when the vehicle does not report cell count correctly.")
+                }
+
+                LabelledFactTextField {
+                    label:  qsTr("Full Cell Voltage")
+                    fact:   _fullCellVoltageOverrideFact
+
+                    property Fact _fullCellVoltageOverrideFact: QGroundControl.settingsManager.batteryIndicatorSettings.fullCellVoltageOverride
+                }
+
+                LabelledFactTextField {
+                    label:  qsTr("Empty Cell Voltage")
+                    fact:   _emptyCellVoltageOverrideFact
+
+                    property Fact _emptyCellVoltageOverrideFact: QGroundControl.settingsManager.batteryIndicatorSettings.emptyCellVoltageOverride
+                }
+
+                Item {
+                    Layout.fillWidth:       true
+                    Layout.preferredWidth:  1
+                    implicitHeight:         batteryGuidance.implicitHeight
+                    implicitWidth:          1
+
+                    Column {
+                        id:                 batteryGuidance
+                        width:              parent.width
+                        spacing:            ScreenTools.defaultFontPixelHeight * 0.25
+
+                        QGCLabel {
+                            width:          parent.width
+                            wrapMode:       Text.WordWrap
+                            color:          qgcPal.text
+                            text:           qsTr("Display only. These values do not change the vehicle's battery failsafes.")
+                        }
+
+                        QGCLabel {
+                            width:          parent.width
+                            wrapMode:       Text.WordWrap
+                            color:          qgcPal.text
+                            text:           qsTr("Full Cell Voltage sets the per-cell voltage that the UI shows as 100%.")
+                        }
+
+                        QGCLabel {
+                            width:          parent.width
+                            wrapMode:       Text.WordWrap
+                            color:          qgcPal.text
+                            text:           qsTr("Empty Cell Voltage sets the per-cell voltage that the UI shows as 0% for operations.")
+                        }
+
+                        QGCLabel {
+                            width:          parent.width
+                            wrapMode:       Text.WordWrap
+                            color:          qgcPal.text
+                            text:           qsTr("Use Empty Cell Voltage as your operational stop point, with enough margin for safe recovery and landing.")
+                        }
+                    }
                 }
 
                 ColumnLayout {
