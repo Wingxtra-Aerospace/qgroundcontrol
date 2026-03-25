@@ -594,4 +594,12 @@ endif()
 
 include(Install)
 
+if(WIN32)
+    include(CreateCPackNSIS)
+elseif(MACOS)
+    include(CreateCPackDMG)
+elseif(LINUX)
+    include(CreateCPackArchive)
+endif()
+
 include(PrintSummary)

@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 40d0b206..738d6c83 100644
+index 40d0b206..c08fbb4e 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -452,32 +452,32 @@ if (WIN32)
@@ -53,3 +53,160 @@ index 40d0b206..738d6c83 100644
  
  # make exampleprograms does a fresh cmake configuration and so uses
  # find_package to find the just-built version of GeographicLib (via the
+@@ -501,82 +501,84 @@ add_dependencies (exampleprograms ${PROJECT_LIBRARIES})
+ # (2) a binary distribution: code is included for Linux, Apple, and
+ # Windows, but only the Windows distribution has been exercised.
+ 
+-# Need to ensure that system dlls get included in a binary distribution
+-if (NOT DEFINED CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_NO_WARNINGS)
+-  # Visual Studio Express does include redistributable components so
+-  # squelch the warning.
+-  set (CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_NO_WARNINGS ON)
+-endif ()
+-set (CMAKE_INSTALL_DEBUG_LIBRARIES ON)
+-include (InstallRequiredSystemLibraries)
+-
+-# The configuration of CPack is via variables that need to be set before
+-# the include (CPack).
+-set (CPACK_PACKAGE_CONTACT karney@alum.mit.edu)
+-set (CPACK_PACKAGE_VENDOR "GeographicLib")
+-set (CPACK_PACKAGE_DESCRIPTION_SUMMARY
+-  "GeographicLib library, utilities, and documentation")
+-# The list of files to be excluded from the source distribution.
+-set (CPACK_SOURCE_IGNORE_FILES
+-  "#"
+-  "~\$"
+-  "/\\\\.git"
+-  "${PROJECT_SOURCE_DIR}/BUILD"
+-  "${PROJECT_SOURCE_DIR}/man/(.*\\\\.pod|makeusage\\\\.sh|dummy\\\\..*)\$"
+-  "${PROJECT_SOURCE_DIR}/cmake/maintainer-.*\\\\.cmake\$"
+-  "${PROJECT_SOURCE_DIR}/(develop|cgi-bin|.*\\\\.cache)/"
+-  "${PROJECT_SOURCE_DIR}/(data-distrib|data-installer)/"
+-  "${PROJECT_SOURCE_DIR}/(archive|scratch|mpfr_mpir_x86_x64_msvc2010)/"
+-  "${PROJECT_SOURCE_DIR}/.*\\\\.(zip|tar\\\\.gz|bak|lsp)\$"
+-  "${PROJECT_SOURCE_DIR}/(autogen|biblio)\\\\.sh\$"
+-  "${PROJECT_SOURCE_DIR}/(makefile-admin|HOWTO-RELEASE.txt)\$")
+-set (CPACK_SOURCE_GENERATOR "TGZ;ZIP")
+-
+-set (CPACK_RESOURCE_FILE_LICENSE ${PROJECT_SOURCE_DIR}/LICENSE.txt)
+-set (CPACK_SOURCE_PACKAGE_FILE_NAME "${PACKAGE_DIR}")
+-set (CPACK_PACKAGE_INSTALL_DIRECTORY "${PACKAGE_DIR}")
++if (PROJECT_IS_TOP_LEVEL)
++  # Need to ensure that system dlls get included in a binary distribution
++  if (NOT DEFINED CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_NO_WARNINGS)
++    # Visual Studio Express does include redistributable components so
++    # squelch the warning.
++    set (CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_NO_WARNINGS ON)
++  endif ()
++  set (CMAKE_INSTALL_DEBUG_LIBRARIES ON)
++  include (InstallRequiredSystemLibraries)
++
++  # The configuration of CPack is via variables that need to be set before
++  # the include (CPack).
++  set (CPACK_PACKAGE_CONTACT karney@alum.mit.edu)
++  set (CPACK_PACKAGE_VENDOR "GeographicLib")
++  set (CPACK_PACKAGE_DESCRIPTION_SUMMARY
++    "GeographicLib library, utilities, and documentation")
++  # The list of files to be excluded from the source distribution.
++  set (CPACK_SOURCE_IGNORE_FILES
++    "#"
++    "~\$"
++    "/\\\\.git"
++    "${PROJECT_SOURCE_DIR}/BUILD"
++    "${PROJECT_SOURCE_DIR}/man/(.*\\\\.pod|makeusage\\\\.sh|dummy\\\\..*)\$"
++    "${PROJECT_SOURCE_DIR}/cmake/maintainer-.*\\\\.cmake\$"
++    "${PROJECT_SOURCE_DIR}/(develop|cgi-bin|.*\\\\.cache)/"
++    "${PROJECT_SOURCE_DIR}/(data-distrib|data-installer)/"
++    "${PROJECT_SOURCE_DIR}/(archive|scratch|mpfr_mpir_x86_x64_msvc2010)/"
++    "${PROJECT_SOURCE_DIR}/.*\\\\.(zip|tar\\\\.gz|bak|lsp)\$"
++    "${PROJECT_SOURCE_DIR}/(autogen|biblio)\\\\.sh\$"
++    "${PROJECT_SOURCE_DIR}/(makefile-admin|HOWTO-RELEASE.txt)\$")
++  set (CPACK_SOURCE_GENERATOR "TGZ;ZIP")
++
++  set (CPACK_RESOURCE_FILE_LICENSE ${PROJECT_SOURCE_DIR}/LICENSE.txt)
++  set (CPACK_SOURCE_PACKAGE_FILE_NAME "${PACKAGE_DIR}")
++  set (CPACK_PACKAGE_INSTALL_DIRECTORY "${PACKAGE_DIR}")
+ 
+-if (WIN32)
+-  # The Windows binary packager is NSIS.  Set the necessary variables
+-  # for this.
+-  set (CPACK_NSIS_CONTACT "karney@alum.mit.edu")
+-  set (CPACK_NSIS_URL_INFO_ABOUT "https://geographiclib.sourceforge.io")
+-  set (CPACK_NSIS_HELP_LINK "mailto:karney@alum.mit.edu")
+-  # No provision for accommodating different compiler versions.  However
+-  # the Visual Studio 14 2015 build works also with Visual Studio 15
+-  # 2017, Visual Studio 16 2019, and Visual Studio 17 2022.
+-  if (CMAKE_SIZEOF_VOID_P EQUAL 8)
+-    set (CPACK_NSIS_INSTALL_ROOT "C:\\\\Program Files")
+-    set (CPACK_PACKAGE_FILE_NAME "${PACKAGE_NAME}-win64")
+-    set (CPACK_NSIS_PACKAGE_NAME "${PROJECT_NAME} x64 ${PROJECT_VERSION}")
+-    set (CPACK_PACKAGE_INSTALL_REGISTRY_KEY
+-      "${PROJECT_NAME}-x64-${PROJECT_VERSION}")
++  if (WIN32)
++    # The Windows binary packager is NSIS.  Set the necessary variables
++    # for this.
++    set (CPACK_NSIS_CONTACT "karney@alum.mit.edu")
++    set (CPACK_NSIS_URL_INFO_ABOUT "https://geographiclib.sourceforge.io")
++    set (CPACK_NSIS_HELP_LINK "mailto:karney@alum.mit.edu")
++    # No provision for accommodating different compiler versions.  However
++    # the Visual Studio 14 2015 build works also with Visual Studio 15
++    # 2017, Visual Studio 16 2019, and Visual Studio 17 2022.
++    if (CMAKE_SIZEOF_VOID_P EQUAL 8)
++      set (CPACK_NSIS_INSTALL_ROOT "C:\\\\Program Files")
++      set (CPACK_PACKAGE_FILE_NAME "${PACKAGE_NAME}-win64")
++      set (CPACK_NSIS_PACKAGE_NAME "${PROJECT_NAME} x64 ${PROJECT_VERSION}")
++      set (CPACK_PACKAGE_INSTALL_REGISTRY_KEY
++        "${PROJECT_NAME}-x64-${PROJECT_VERSION}")
++    else ()
++      set (CPACK_NSIS_INSTALL_ROOT "C:\\\\Program Files (x86)")
++      set (CPACK_PACKAGE_FILE_NAME "${PACKAGE_NAME}-win32")
++      set (CPACK_NSIS_PACKAGE_NAME "${PROJECT_NAME} win32 ${PROJECT_VERSION}")
++      set (CPACK_PACKAGE_INSTALL_REGISTRY_KEY
++        "${PROJECT_NAME}-win32-${PROJECT_VERSION}")
++    endif ()
++    set (CPACK_NSIS_DISPLAY_NAME ${CPACK_NSIS_PACKAGE_NAME})
++    set (CPACK_NSIS_MENU_LINKS
++      "https://geographiclib.sourceforge.io/C++/${PROJECT_VERSION}/index.html"
++      "Library documentation"
++      "https://geographiclib.sourceforge.io/C++/${PROJECT_VERSION}/utilities.html"
++      "Utilities documentation"
++      "https://geographiclib.sourceforge.io" "GeographicLib home page"
++      "https://sourceforge.net/projects/geographiclib/" "Main project page")
++    set (CPACK_NSIS_MODIFY_PATH ON)
++  elseif (APPLE)
++    # Not tested
++    set (CPACK_GENERATOR Bundle)
++    set (CPACK_PACKAGE_FILE_NAME "${CPACK_PACKAGE_INSTALL_DIRECTORY}-darwin")
+   else ()
+-    set (CPACK_NSIS_INSTALL_ROOT "C:\\\\Program Files (x86)")
+-    set (CPACK_PACKAGE_FILE_NAME "${PACKAGE_NAME}-win32")
+-    set (CPACK_NSIS_PACKAGE_NAME "${PROJECT_NAME} win32 ${PROJECT_VERSION}")
+-    set (CPACK_PACKAGE_INSTALL_REGISTRY_KEY
+-      "${PROJECT_NAME}-win32-${PROJECT_VERSION}")
++    # Not tested
++    set (CPACK_GENERATOR TGZ)
+   endif ()
+-  set (CPACK_NSIS_DISPLAY_NAME ${CPACK_NSIS_PACKAGE_NAME})
+-  set (CPACK_NSIS_MENU_LINKS
+-    "https://geographiclib.sourceforge.io/C++/${PROJECT_VERSION}/index.html"
+-    "Library documentation"
+-    "https://geographiclib.sourceforge.io/C++/${PROJECT_VERSION}/utilities.html"
+-    "Utilities documentation"
+-    "https://geographiclib.sourceforge.io" "GeographicLib home page"
+-    "https://sourceforge.net/projects/geographiclib/" "Main project page")
+-  set (CPACK_NSIS_MODIFY_PATH ON)
+-elseif (APPLE)
+-  # Not tested
+-  set (CPACK_GENERATOR Bundle)
+-  set (CPACK_PACKAGE_FILE_NAME "${CPACK_PACKAGE_INSTALL_DIRECTORY}-darwin")
+-else ()
+-  # Not tested
+-  set (CPACK_GENERATOR TGZ)
+-endif ()
+ 
+-include (CPack)
++  include (CPack)
++endif ()
+ 
+ # If MAINTAINER, then prepare the source distribution for RELEASE mode.
+ # "make dist" does the following:
