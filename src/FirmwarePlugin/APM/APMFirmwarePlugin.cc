@@ -34,6 +34,8 @@
 #include "MAVLinkProtocol.h"
 #include "QGCLoggingCategory.h"
 #include "DeviceInfo.h"
+#include "PreciseGotoLogic.h"
+#include "Fact.h"
 
 #include <QtNetwork/QTcpSocket>
 #include <QtCore/QRegularExpression>
@@ -771,6 +773,60 @@ struct MAV_CMD_DO_REPOSITION_HandlerData {
     Vehicle *vehicle = nullptr;
 };
 
+static void _MAV_CMD_DO_REPOSITION_ResultHandler(void *resultHandlerData, int /*compId*/, const mavlink_command_ack_t &ack, Vehicle::MavCmdResultFailureCode_t /*failureCode*/);
+
+namespace {
+
+constexpr int kGuidedNoticeDurationMs = 4200;
+constexpr double kPreciseGotoAltitudeToleranceMeters = 1.0;
+
+void _dispatchPreciseGotoCommand(Vehicle *vehicle, APMFirmwarePluginInstanceData *instanceData, const QGeoCoordinate &gotoCoord, double targetAltitudeRel)
+{
+    const QGeoCoordinate homePosition = vehicle->homePosition();
+    if (!homePosition.isValid() || qIsNaN(homePosition.altitude())) {
+        qgcApp()->showTransientTopMessage(QObject::tr("Unable to go to location, home altitude not known."),
+                                          QObject::tr("Guided Action"),
+                                          kGuidedNoticeDurationMs,
+                                          QStringLiteral("warning"));
+        return;
+    }
+
+    if (instanceData) {
+        if (instanceData->MAV_CMD_DO_REPOSITION_supported || !instanceData->MAV_CMD_DO_REPOSITION_unsupported) {
+            auto *result_handler_data = new MAV_CMD_DO_REPOSITION_HandlerData {
+                vehicle
+            };
+
+            Vehicle::MavCmdAckHandlerInfo_t handlerInfo = {};
+            handlerInfo.resultHandler = _MAV_CMD_DO_REPOSITION_ResultHandler;
+            handlerInfo.resultHandlerData = result_handler_data;
+
+            vehicle->sendMavCommandIntWithHandler(
+                &handlerInfo,
+                vehicle->defaultComponentId(),
+                MAV_CMD_DO_REPOSITION,
+                MAV_FRAME_GLOBAL,
+                -1.0f,
+                MAV_DO_REPOSITION_FLAGS_CHANGE_MODE,
+                0.0f,
+                NAN,
+                gotoCoord.latitude(),
+                gotoCoord.longitude(),
+                static_cast<float>(PreciseGoto::repositionTargetAmsl(homePosition, targetAltitudeRel))
+            );
+        }
+        if (instanceData->MAV_CMD_DO_REPOSITION_supported) {
+            return;
+        }
+    }
+
+    vehicle->firmwarePlugin()->setGuidedMode(vehicle, true);
+    vehicle->missionManager()->writeArduPilotGuidedMissionItem(PreciseGoto::fallbackMissionCoordinate(gotoCoord, targetAltitudeRel),
+                                                               false /* altChangeOnly */);
+}
+
+} // namespace
+
 static void _MAV_CMD_DO_REPOSITION_ResultHandler(void *resultHandlerData, int /*compId*/, const mavlink_command_ack_t &ack, Vehicle::MavCmdResultFailureCode_t /*failureCode*/)
 {
     auto *data = static_cast<MAV_CMD_DO_REPOSITION_HandlerData*>(resultHandlerData);
@@ -790,10 +846,71 @@ out:
     delete data;
 }
 
+APMFirmwarePluginInstanceData::APMFirmwarePluginInstanceData(Vehicle *vehicle)
+    : FirmwarePluginInstanceData(vehicle)
+{
+    if (vehicle && vehicle->altitudeRelative()) {
+        _altitudeRelativeConnection = connect(vehicle->altitudeRelative(), &Fact::rawValueChanged,
+                                              this, &APMFirmwarePluginInstanceData::_altitudeRelativeRawValueChanged);
+    }
+}
+
+void APMFirmwarePluginInstanceData::queuePreciseGotoAfterClimb(const QGeoCoordinate &targetCoordinate, double targetAltitudeRelativeMeters)
+{
+    _preciseGotoQueued = true;
+    _queuedPreciseGotoCoordinate = targetCoordinate;
+    _queuedPreciseGotoAltitudeRelativeMeters = targetAltitudeRelativeMeters;
+}
+
+void APMFirmwarePluginInstanceData::clearQueuedPreciseGoto()
+{
+    _preciseGotoQueued = false;
+    _queuedPreciseGotoCoordinate = QGeoCoordinate();
+    _queuedPreciseGotoAltitudeRelativeMeters = std::numeric_limits<double>::quiet_NaN();
+}
+
+void APMFirmwarePluginInstanceData::_altitudeRelativeRawValueChanged(const QVariant &value)
+{
+    if (!_preciseGotoQueued) {
+        return;
+    }
+
+    bool altitudeOk = false;
+    const double currentAltitudeRelativeMeters = value.toDouble(&altitudeOk);
+    if (!altitudeOk || qIsNaN(currentAltitudeRelativeMeters)) {
+        return;
+    }
+
+    if (currentAltitudeRelativeMeters + kPreciseGotoAltitudeToleranceMeters < _queuedPreciseGotoAltitudeRelativeMeters) {
+        return;
+    }
+
+    Vehicle *vehicle = _vehicle();
+    if (!vehicle) {
+        clearQueuedPreciseGoto();
+        return;
+    }
+
+    const QGeoCoordinate gotoCoordinate = _queuedPreciseGotoCoordinate;
+    const double targetAltitudeRelativeMeters = _queuedPreciseGotoAltitudeRelativeMeters;
+    clearQueuedPreciseGoto();
+
+    auto *instanceData = qobject_cast<APMFirmwarePluginInstanceData*>(vehicle->firmwarePluginInstanceData());
+    _dispatchPreciseGotoCommand(vehicle, instanceData, gotoCoordinate, targetAltitudeRelativeMeters);
+}
+
+Vehicle *APMFirmwarePluginInstanceData::_vehicle() const
+{
+    return qobject_cast<Vehicle *>(parent());
+}
+
 void APMFirmwarePlugin::guidedModeGotoLocation(Vehicle *vehicle, const QGeoCoordinate &gotoCoord, double forwardFlightLoiterRadius) const
 {
     if (qIsNaN(vehicle->altitudeRelative()->rawValue().toDouble())) {
-        qgcApp()->showAppMessage(QStringLiteral("Unable to go to location, vehicle position not known."));
+        qgcApp()->showTransientTopMessage(tr("Unable to go to location, vehicle position not known."),
+                                          tr("Guided Action"),
+                                          kGuidedNoticeDurationMs,
+                                          QStringLiteral("warning"));
         return;
     }
 
@@ -841,6 +958,52 @@ void APMFirmwarePlugin::guidedModeGotoLocation(Vehicle *vehicle, const QGeoCoord
     vehicle->missionManager()->writeArduPilotGuidedMissionItem(coordWithAltitude, false /* altChangeOnly */);
 }
 
+void APMFirmwarePlugin::guidedModeGotoLocationWithRelativeAltitude(Vehicle *vehicle, const QGeoCoordinate &gotoCoord, double targetAltitudeRel) const
+{
+    auto *instanceData = qobject_cast<APMFirmwarePluginInstanceData*>(vehicle->firmwarePluginInstanceData());
+    if (!instanceData) {
+        instanceData = new APMFirmwarePluginInstanceData(vehicle);
+        vehicle->setFirmwarePluginInstanceData(instanceData);
+    }
+
+    bool currentAltitudeKnown = false;
+    const double currentAltitudeRelativeMeters = vehicle->altitudeRelative()->rawValue().toDouble(&currentAltitudeKnown);
+    if (!currentAltitudeKnown || qIsNaN(currentAltitudeRelativeMeters)) {
+        qgcApp()->showTransientTopMessage(tr("Unable to go to location, current altitude not known."),
+                                          tr("Guided Action"),
+                                          kGuidedNoticeDurationMs,
+                                          QStringLiteral("warning"));
+        return;
+    }
+
+    const PreciseGoto::DispatchPlan dispatchPlan =
+        PreciseGoto::buildDispatchPlan(currentAltitudeRelativeMeters, targetAltitudeRel, kPreciseGotoAltitudeToleranceMeters);
+    if (!dispatchPlan.valid) {
+        qgcApp()->showTransientTopMessage(tr("Unable to go to location, altitude inputs are invalid."),
+                                          tr("Guided Action"),
+                                          kGuidedNoticeDurationMs,
+                                          QStringLiteral("warning"));
+        return;
+    }
+
+    instanceData->clearQueuedPreciseGoto();
+
+    if (dispatchPlan.mode == PreciseGoto::DispatchMode::ClimbBeforeTransit) {
+        instanceData->queuePreciseGotoAfterClimb(gotoCoord, targetAltitudeRel);
+        qgcApp()->showTransientTopMessage(tr("Climbing to %1 m above home before proceeding to the target coordinate.")
+                                              .arg(QString::number(targetAltitudeRel, 'f', 1)),
+                                          tr("Guided Action"),
+                                          kGuidedNoticeDurationMs,
+                                          QStringLiteral("info"));
+        if (!_guidedModeChangeAltitudeImpl(vehicle, dispatchPlan.altitudeChangeMeters, true)) {
+            instanceData->clearQueuedPreciseGoto();
+        }
+        return;
+    }
+
+    _dispatchPreciseGotoCommand(vehicle, instanceData, gotoCoord, targetAltitudeRel);
+}
+
 void APMFirmwarePlugin::guidedModeRTL(Vehicle *vehicle, bool smartRTL) const
 {
     _setFlightModeAndValidate(vehicle, smartRTL ? smartRTLFlightMode() : rtlFlightMode());
@@ -848,19 +1011,30 @@ void APMFirmwarePlugin::guidedModeRTL(Vehicle *vehicle, bool smartRTL) const
 
 void APMFirmwarePlugin::guidedModeChangeAltitude(Vehicle *vehicle, double altitudeChange, bool pauseVehicle)
 {
+    (void) _guidedModeChangeAltitudeImpl(vehicle, altitudeChange, pauseVehicle);
+}
+
+bool APMFirmwarePlugin::_guidedModeChangeAltitudeImpl(Vehicle *vehicle, double altitudeChange, bool pauseVehicle) const
+{
     if (qIsNaN(vehicle->altitudeRelative()->rawValue().toDouble())) {
-        qgcApp()->showAppMessage(tr("Unable to change altitude, vehicle altitude not known."));
-        return;
+        qgcApp()->showTransientTopMessage(tr("Unable to change altitude, vehicle altitude not known."),
+                                          tr("Guided Action"),
+                                          kGuidedNoticeDurationMs,
+                                          QStringLiteral("warning"));
+        return false;
     }
 
     if (pauseVehicle && !_setFlightModeAndValidate(vehicle, pauseFlightMode())) {
-        qgcApp()->showAppMessage(tr("Unable to pause vehicle."));
-        return;
+        qgcApp()->showTransientTopMessage(tr("Unable to pause vehicle."),
+                                          tr("Guided Action"),
+                                          kGuidedNoticeDurationMs,
+                                          QStringLiteral("warning"));
+        return false;
     }
 
     if (abs(altitudeChange) < 0.01) {
         // This prevents unecessary changes to Guided mode when the users selects pause and doesn't really touch the altitude slider
-        return;
+        return true;
     }
 
     setGuidedMode(vehicle, true);
@@ -890,6 +1064,8 @@ void APMFirmwarePlugin::guidedModeChangeAltitude(Vehicle *vehicle, double altitu
 
         (void) vehicle->sendMessageOnLinkThreadSafe(sharedLink.get(), msg);
     }
+
+    return true;
 }
 
 bool APMFirmwarePlugin::mulirotorSpeedLimitsAvailable(Vehicle *vehicle) const

@@ -364,7 +364,16 @@ Item {
         GuidedActionsController {
             id:                 guidedActionsController
             missionController:  _missionController
-            guidedValueSlider:     _guidedValueSlider
+            guidedValueSlider:  _guidedValueSlider
+        }
+
+        GuidedActionGotoLocation {
+            id:                     guidedPreciseGoto
+            anchors.margins:        _toolsMargin
+            anchors.top:            parent.top
+            anchors.horizontalCenter: parent.horizontalCenter
+            z:                      QGroundControl.zOrderTopMost
+            guidedController:       _guidedController
         }
 
         //-- Guided value slider (e.g. altitude)

@@ -58,6 +58,7 @@
 #include "GimbalController.h"
 #include "MavlinkSettings.h"
 #include "APM.h"
+#include "PreciseGotoLogic.h"
 
 #ifdef QGC_UTM_ADAPTER
 #include "UTMSPVehicle.h"
@@ -2190,6 +2191,35 @@ void Vehicle::guidedModeGotoLocation(const QGeoCoordinate& gotoCoord, double for
         return;
     }
     _firmwarePlugin->guidedModeGotoLocation(this, gotoCoord, forwardFlightLoiterRadius);
+}
+
+void Vehicle::guidedModeGotoLocationWithRelativeAltitude(const QGeoCoordinate& gotoCoord, double targetAltitudeRel)
+{
+    if (!guidedModeSupported()) {
+        showVehicleWarningNotice(tr("Guided Action"), guided_mode_not_supported_by_vehicle);
+        return;
+    }
+
+    const double maxDistance = SettingsManager::instance()->flyViewSettings()->maxGoToLocationDistance()->rawValue().toDouble();
+    const PreciseGoto::GuardResult guardResult = PreciseGoto::validateVehicleRequest(coordinate(), gotoCoord, homePosition(), maxDistance);
+    if (guardResult.failure == PreciseGoto::GuardFailure::InvalidVehiclePosition ||
+        guardResult.failure == PreciseGoto::GuardFailure::InvalidTargetCoordinate) {
+        showVehicleWarningNotice(tr("Guided Action"), tr("Vehicle position or target coordinate is not known."));
+        return;
+    }
+    if (guardResult.failure == PreciseGoto::GuardFailure::MissingHomeAltitude) {
+        showVehicleWarningNotice(tr("Guided Action"), tr("Home altitude must be known before using coordinate go-to."));
+        return;
+    }
+    if (guardResult.failure == PreciseGoto::GuardFailure::TargetTooFar) {
+        showVehicleWarningNotice(tr("Guided Action"),
+                                 QString("New location is too far. Must be less than %1 %2.")
+                                     .arg(qRound(FactMetaData::metersToAppSettingsHorizontalDistanceUnits(maxDistance).toDouble()))
+                                     .arg(FactMetaData::appSettingsHorizontalDistanceUnitsString()));
+        return;
+    }
+
+    _firmwarePlugin->guidedModeGotoLocationWithRelativeAltitude(this, gotoCoord, targetAltitudeRel);
 }
 
 void Vehicle::guidedModeChangeAltitude(double altitudeChange, bool pauseVehicle)

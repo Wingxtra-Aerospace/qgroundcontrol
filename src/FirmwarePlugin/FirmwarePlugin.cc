@@ -161,6 +161,12 @@ void FirmwarePlugin::guidedModeGotoLocation(Vehicle *vehicle, const QGeoCoordina
     qgcApp()->showAppMessage(guided_mode_not_supported_by_vehicle);
 }
 
+void FirmwarePlugin::guidedModeGotoLocationWithRelativeAltitude(Vehicle *vehicle, const QGeoCoordinate &gotoCoord, double targetAltitudeRel) const
+{
+    Q_UNUSED(targetAltitudeRel);
+    guidedModeGotoLocation(vehicle, gotoCoord);
+}
+
 void FirmwarePlugin::guidedModeChangeAltitude(Vehicle*, double, bool pauseVehicle)
 {
     Q_UNUSED(pauseVehicle);

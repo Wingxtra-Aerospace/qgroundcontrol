@@ -2,6 +2,8 @@ target_sources(${CMAKE_PROJECT_NAME}
     PRIVATE
         FlyViewMissionCompleteDialogTest.cc
         FlyViewMissionCompleteDialogTest.h
+        PreciseGotoControllerTest.cc
+        PreciseGotoControllerTest.h
         Viewer3DAltitudeResolverTest.cc
         Viewer3DAltitudeResolverTest.h
 )

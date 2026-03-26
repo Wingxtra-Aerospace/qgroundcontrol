@@ -313,8 +313,11 @@ public:
     /// @return Minumum equivalent airspeed.
     Q_INVOKABLE double minimumEquivalentAirspeed();
 
-    /// Command vehicle to move to specified location (altitude is ignored)
+    /// Command vehicle to move to specified location using the firmware/plugin default altitude behavior.
     Q_INVOKABLE void guidedModeGotoLocation(const QGeoCoordinate& gotoCoord, double forwardFlightLoiterRadius = 0.0f);
+
+    /// Command vehicle to move to specified location with an explicit target altitude relative to home.
+    Q_INVOKABLE void guidedModeGotoLocationWithRelativeAltitude(const QGeoCoordinate& gotoCoord, double targetAltitudeRel);
 
     /// Command vehicle to change altitude
     ///     @param altitudeChange If > 0, go up by amount specified, if < 0, go down by amount specified

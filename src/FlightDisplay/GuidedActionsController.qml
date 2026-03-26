@@ -29,6 +29,7 @@ Item {
     property var missionController
     property var confirmDialog
     property var guidedValueSlider
+    property var preciseGotoDialog
     property var fwdFlightGotoMapCircle
     property var orbitMapCircle
 
@@ -56,6 +57,7 @@ Item {
     readonly property string landAbortTitle:                qsTr("Land Abort")
     readonly property string setWaypointTitle:              qsTr("Set Waypoint")
     readonly property string gotoTitle:                     qsTr("Go To Location")
+    readonly property string preciseGotoTitle:              qsTr("Go to Coordinate")
     readonly property string vtolTransitionTitle:           qsTr("VTOL Transition")
     readonly property string roiTitle:                      qsTr("ROI")
     readonly property string setHomeTitle:                  qsTr("Set Home")
@@ -82,6 +84,7 @@ Item {
     readonly property string changeCruiseSpeedMessage:          qsTr("Change the maximum horizontal cruise speed.")
     readonly property string changeAirspeedMessage:             qsTr("Change the equivalent airspeed setpoint.")
     readonly property string gotoMessage:                       qsTr("Move the vehicle to the specified location.")
+    readonly property string preciseGotoMessage:                qsTr("Send the vehicle to entered coordinates at a target altitude relative to home.")
              property string setWaypointMessage:                qsTr("Adjust current waypoint to %1.").arg(_actionData)
     readonly property string orbitMessage:                      qsTr("Orbit the vehicle around the specified location.")
     readonly property string landAbortMessage:                  qsTr("Abort the landing sequence.")
@@ -103,6 +106,7 @@ Item {
     readonly property int actionEmergencyStop:              6
     readonly property int actionChangeAlt:                  7
     readonly property int actionGoto:                       8
+    readonly property int actionPreciseGoto:                34
     readonly property int actionSetWaypoint:                9
     readonly property int actionOrbit:                      10
     readonly property int actionLandAbort:                  11
@@ -160,6 +164,7 @@ Item {
     property bool showROI:                  _guidedActionsEnabled && _vehicleFlying && __roiSupported
     property bool showLandAbort:            _guidedActionsEnabled && _vehicleFlying && _fixedWingOnApproach
     property bool showGotoLocation:         _guidedActionsEnabled && _vehicleFlying
+    property bool showPreciseGotoLocation:  _guidedActionsEnabled && _vehicleFlying && _activeVehicle && _activeVehicle.guidedModeSupported && _activeVehicle.apmFirmware && _activeVehicle.multiRotor && !_activeVehicle.vtol
     property bool showSetHome:              _guidedActionsEnabled
     property bool showGripper:              _initialConnectComplete ? _activeVehicle.hasGripper : false
     property bool showSetEstimatorOrigin:   _activeVehicle && !(_activeVehicle.sensorsPresentBits & Vehicle.SysStatusSensorGPS)
@@ -171,7 +176,7 @@ Item {
     // Note: The '_missionItemCount - 2' is a hack to not trigger resume mission when a mission ends with an RTL item
     property bool showResumeMission:    _activeVehicle && !_vehicleArmed && _vehicleWasFlying && _missionAvailable && _resumeMissionIndex > 0 && (_resumeMissionIndex < _missionItemCount - 2)
 
-    property bool guidedUIVisible:          confirmDialog.visible
+    property bool guidedUIVisible:          (confirmDialog ? confirmDialog.visible : false) || (preciseGotoDialog ? preciseGotoDialog.visible : false)
 
     property var    _corePlugin:            QGroundControl.corePlugin
     property var    _corePluginOptions:     QGroundControl.corePlugin.options
@@ -198,6 +203,8 @@ Item {
     property bool   _vehicleInFwdFlight:    _activeVehicle ? _activeVehicle.inFwdFlight : false
     property bool  _speedLimitsAvailable:   _activeVehicle && ((_vehicleInFwdFlight && _activeVehicle.haveFWSpeedLimits) || (!_vehicleInFwdFlight && _activeVehicle.haveMRSpeedLimits))
     property var   _gripperFunction:        undefined
+    property var   _vehiclePendingRelativeAltitudeTargets: ({})
+    property real  _guidedTargetAltitudeToleranceMeters: 1.0
 
     // You can turn on log output for GuidedActionsController by turning on GuidedActionsControllerLog category
     property bool __guidedModeSupported:    _activeVehicle ? _activeVehicle.guidedModeSupported : false
@@ -220,6 +227,72 @@ Item {
         if (_isGuidedActionsControllerLogEnabled()) {
             console.log(qsTr("_activeVehicle(%1) _vehicleArmed(%2) guidedModeSupported(%3) _vehicleFlying(%4) _vehicleWasFlying(%5) _vehicleInRTLMode(%6) pauseVehicleSupported(%7) _vehiclePaused(%8) _flightMode(%9) _missionItemCount(%10) roiSupported(%11) orbitSupported(%12) _missionActive(%13) _hideROI(%14) _hideOrbit(%15)").arg(_activeVehicle ? 1 : 0).arg(_vehicleArmed ? 1 : 0).arg(__guidedModeSupported ? 1 : 0).arg(_vehicleFlying ? 1 : 0).arg(_vehicleWasFlying ? 1 : 0).arg(_vehicleInRTLMode ? 1 : 0).arg(__pauseVehicleSupported ? 1 : 0).arg(_vehiclePaused ? 1 : 0).arg(_flightMode).arg(_missionItemCount).arg(__roiSupported).arg(__orbitSupported).arg(_missionActive).arg(_hideROI).arg(_hideOrbit))
         }
+    }
+
+    function _vehicleTargetKey(vehicle) {
+        return vehicle ? String(vehicle.id) : ""
+    }
+
+    function _rememberVehicleRelativeAltitudeTarget(vehicle, targetAltitudeMeters) {
+        if (!vehicle || isNaN(targetAltitudeMeters)) {
+            return
+        }
+
+        const key = _vehicleTargetKey(vehicle)
+        if (!key.length) {
+            return
+        }
+
+        const targets = Object.assign({}, _vehiclePendingRelativeAltitudeTargets)
+        targets[key] = Number(targetAltitudeMeters)
+        _vehiclePendingRelativeAltitudeTargets = targets
+    }
+
+    function _clearVehicleRelativeAltitudeTarget(vehicle) {
+        if (!vehicle) {
+            return
+        }
+
+        const key = _vehicleTargetKey(vehicle)
+        if (!key.length || !_vehiclePendingRelativeAltitudeTargets.hasOwnProperty(key)) {
+            return
+        }
+
+        const targets = Object.assign({}, _vehiclePendingRelativeAltitudeTargets)
+        delete targets[key]
+        _vehiclePendingRelativeAltitudeTargets = targets
+    }
+
+    function _currentVehicleRelativeAltitudeMeters() {
+        if (_activeVehicle && _activeVehicle.altitudeRelative && !isNaN(_activeVehicle.altitudeRelative.rawValue)) {
+            return Number(_activeVehicle.altitudeRelative.rawValue)
+        }
+
+        return NaN
+    }
+
+    function preferredPreciseGotoAltitudeMeters() {
+        const currentAltitudeMeters = _currentVehicleRelativeAltitudeMeters()
+        if (!_activeVehicle) {
+            return currentAltitudeMeters
+        }
+
+        const key = _vehicleTargetKey(_activeVehicle)
+        if (key.length && _vehiclePendingRelativeAltitudeTargets.hasOwnProperty(key)) {
+            const pendingTargetAltitudeMeters = Number(_vehiclePendingRelativeAltitudeTargets[key])
+            if (!isNaN(pendingTargetAltitudeMeters)) {
+                if (isNaN(currentAltitudeMeters)) {
+                    return pendingTargetAltitudeMeters
+                }
+
+                if (pendingTargetAltitudeMeters > currentAltitudeMeters + _guidedTargetAltitudeToleranceMeters ||
+                        Math.abs(pendingTargetAltitudeMeters - currentAltitudeMeters) <= _guidedTargetAltitudeToleranceMeters) {
+                    return pendingTargetAltitudeMeters
+                }
+            }
+        }
+
+        return currentAltitudeMeters
     }
 
     function setupSlider(actionCode) {
@@ -348,6 +421,7 @@ Item {
             // We use _vehicleWasFLying to help trigger Resume Mission only if the vehicle actually flew and came back down.
             // Otherwise it may trigger during the Start Mission sequence due to signal ordering or armed and resume mission index.
             _vehicleWasFlying = true
+            _clearVehicleRelativeAltitudeTarget(_activeVehicle)
         }
     }
 
@@ -402,6 +476,38 @@ Item {
     function closeAll() {
         confirmDialog.visible = false
         guidedValueSlider.visible = false
+        if (preciseGotoDialog) {
+            preciseGotoDialog.closeDialog(false /* commitIndicator */)
+        }
+    }
+
+    function _defaultPreciseGotoCoordinate(actionData) {
+        if (actionData && actionData.isValid) {
+            return actionData
+        }
+        if (_activeVehicle && _activeVehicle.coordinate && _activeVehicle.coordinate.isValid) {
+            return _activeVehicle.coordinate
+        }
+        return QtPositioning.coordinate()
+    }
+
+    function openPreciseGotoDialog(actionData, mapIndicator) {
+        if (!preciseGotoDialog) {
+            return false
+        }
+
+        preciseGotoDialog.openDialog(_defaultPreciseGotoCoordinate(actionData), mapIndicator, preferredPreciseGotoAltitudeMeters())
+        return true
+    }
+
+    function executePreciseGoto(targetCoordinate, targetAltitudeMeters) {
+        if (!showPreciseGotoLocation || !_activeVehicle || !targetCoordinate || !targetCoordinate.isValid) {
+            return false
+        }
+
+        _rememberVehicleRelativeAltitudeTarget(_activeVehicle, targetAltitudeMeters)
+        _activeVehicle.guidedModeGotoLocationWithRelativeAltitude(targetCoordinate, targetAltitudeMeters)
+        return true
     }
 
     // Called when an action is about to be executed in order to confirm
@@ -517,6 +623,14 @@ Item {
             confirmDialog.message = gotoMessage
             confirmDialog.hideTrigger = Qt.binding(function() { return !showGotoLocation })
             break;
+        case actionPreciseGoto:
+            if (openPreciseGotoDialog(actionData, mapIndicator)) {
+                return
+            }
+            confirmDialog.title = preciseGotoTitle
+            confirmDialog.message = preciseGotoMessage
+            confirmDialog.hideTrigger = Qt.binding(function() { return !showPreciseGotoLocation })
+            break;
         case actionSetWaypoint:
             confirmDialog.title = setWaypointTitle
             confirmDialog.message = setWaypointMessage
@@ -610,8 +724,10 @@ Item {
         case actionTakeoff:
             if (_activeVehicle.guidedTakeoffSupported) {
                 var valueInMeters = _unitsConversion.appSettingsVerticalDistanceUnitsToMeters(sliderOutputValue)
+                _rememberVehicleRelativeAltitudeTarget(_activeVehicle, valueInMeters)
                 _activeVehicle.guidedModeTakeoff(valueInMeters)
             } else {
+                _rememberVehicleRelativeAltitudeTarget(_activeVehicle, _activeVehicle.minimumTakeoffAltitudeMeters())
                 _activeVehicle.startTakeoff()
             }
             break
@@ -658,6 +774,7 @@ Item {
             break
         case actionChangeAlt:
             var valueInMeters = _unitsConversion.appSettingsVerticalDistanceUnitsToMeters(sliderOutputValue)
+            _rememberVehicleRelativeAltitudeTarget(_activeVehicle, valueInMeters)
             var altitudeChangeInMeters = valueInMeters - _activeVehicle.altitudeRelative.rawValue
             _activeVehicle.guidedModeChangeAltitude(altitudeChangeInMeters, false /* pauseVehicle */)
             break
@@ -680,6 +797,7 @@ Item {
             break
         case actionOrbit:
             var valueInMeters = _unitsConversion.appSettingsVerticalDistanceUnitsToMeters(sliderOutputValue)
+            _rememberVehicleRelativeAltitudeTarget(_activeVehicle, valueInMeters)
             _activeVehicle.guidedModeOrbit(orbitMapCircle.center, orbitMapCircle.radius() * (orbitMapCircle.clockwiseRotation ? 1 : -1), _activeVehicle.homePosition.altitude + valueInMeters)
             break
         case actionLandAbort:
@@ -687,6 +805,7 @@ Item {
             break
         case actionPause:
             var valueInMeters = _unitsConversion.appSettingsVerticalDistanceUnitsToMeters(sliderOutputValue)
+            _rememberVehicleRelativeAltitudeTarget(_activeVehicle, valueInMeters)
             var altitudeChangeInMeters = valueInMeters - _activeVehicle.altitudeRelative.rawValue
             _activeVehicle.guidedModeChangeAltitude(altitudeChangeInMeters, true /* pauseVehicle */)
             break

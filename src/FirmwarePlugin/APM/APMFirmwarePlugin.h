@@ -13,7 +13,9 @@
 #include "FollowMe.h"
 #include "QGCMAVLink.h"
 
+#include <limits>
 #include <QtCore/QLoggingCategory>
+#include <QtCore/QMetaObject>
 #include <QtCore/QMutex>
 #include <QtNetwork/QAbstractSocket>
 
@@ -41,6 +43,7 @@ public:
     void setGuidedMode(Vehicle *vehicle, bool guidedMode) const override;
     void guidedModeTakeoff(Vehicle *vehicle, double altitudeRel) const override;
     void guidedModeGotoLocation(Vehicle *vehicle, const QGeoCoordinate& gotoCoord, double forwardFlightLoiterRadius) const override;
+    void guidedModeGotoLocationWithRelativeAltitude(Vehicle *vehicle, const QGeoCoordinate& gotoCoord, double targetAltitudeRel) const override;
     double minimumTakeoffAltitudeMeters(Vehicle *vehicle) const override;
     void startTakeoff(Vehicle *vehicle) const override;
     void startMission(Vehicle *vehicle) const override;
@@ -116,6 +119,7 @@ private:
     void _handleOutgoingParamSetThreadSafe(Vehicle *vehicle, LinkInterface *outgoingLink, mavlink_message_t *message);
     void _soloVideoHandshake();
     bool _guidedModeTakeoff(Vehicle *vehicle, double altitudeRel) const;
+    bool _guidedModeChangeAltitudeImpl(Vehicle *vehicle, double altitudeChange, bool pauseVehicle) const;
     void _handleRCChannels(Vehicle *vehicle, mavlink_message_t* message);
     void _handleRCChannelsRaw(Vehicle *vehicle, mavlink_message_t* message);
     QString _getLatestVersionFileUrl(Vehicle *vehicle) const final;
@@ -147,9 +151,8 @@ class APMFirmwarePluginInstanceData : public FirmwarePluginInstanceData
 {
     Q_OBJECT
 
-    using FirmwarePluginInstanceData::FirmwarePluginInstanceData;
-
 public:
+    explicit APMFirmwarePluginInstanceData(Vehicle *vehicle);
 
     // anyVersionSupportsCommand returns
     // CommandSupportedResult::SUPPORTED if any version of the
@@ -171,4 +174,18 @@ public:
 
     bool MAV_CMD_DO_REPOSITION_supported = false;
     bool MAV_CMD_DO_REPOSITION_unsupported = false;
+
+    void queuePreciseGotoAfterClimb(const QGeoCoordinate &targetCoordinate, double targetAltitudeRelativeMeters);
+    void clearQueuedPreciseGoto();
+
+private slots:
+    void _altitudeRelativeRawValueChanged(const QVariant &value);
+
+private:
+    Vehicle *_vehicle() const;
+
+    bool _preciseGotoQueued = false;
+    QGeoCoordinate _queuedPreciseGotoCoordinate;
+    double _queuedPreciseGotoAltitudeRelativeMeters = std::numeric_limits<double>::quiet_NaN();
+    QMetaObject::Connection _altitudeRelativeConnection;
 };

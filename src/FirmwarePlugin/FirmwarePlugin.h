@@ -216,8 +216,11 @@ public:
     /// Command the vehicle to start the mission
     virtual void startMission(Vehicle *vehicle) const;
 
-    /// Command vehicle to move to specified location (altitude is included and relative)
+    /// Command vehicle to move to specified location using the firmware/plugin default altitude behavior.
     virtual void guidedModeGotoLocation(Vehicle *vehicle, const QGeoCoordinate &gotoCoord, double forwardFlightLoiterRadius = 0.0) const;
+
+    /// Command vehicle to move to specified location with an explicit target relative altitude.
+    virtual void guidedModeGotoLocationWithRelativeAltitude(Vehicle *vehicle, const QGeoCoordinate &gotoCoord, double targetAltitudeRel) const;
 
     /// Command vehicle to change altitude
     ///     @param altitudeChange If > 0, go up by amount specified, if < 0, go down by amount specified

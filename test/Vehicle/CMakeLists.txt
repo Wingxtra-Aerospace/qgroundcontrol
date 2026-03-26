@@ -6,6 +6,8 @@ target_sources(${CMAKE_PROJECT_NAME}
         InitialConnectTest.h
         MAVLinkLogManagerTest.cc
         MAVLinkLogManagerTest.h
+        PreciseGotoBackendTest.cc
+        PreciseGotoBackendTest.h
         RequestMessageTest.cc
         RequestMessageTest.h
         SendMavCommandWithHandlerTest.cc
