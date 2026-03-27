@@ -1,7 +1,11 @@
 target_sources(${CMAKE_PROJECT_NAME}
     PRIVATE
+        DispatchControllerTest.cc
+        DispatchControllerTest.h
         FlyViewMissionCompleteDialogTest.cc
         FlyViewMissionCompleteDialogTest.h
+        PreFlightMotorSpoolControllerTest.cc
+        PreFlightMotorSpoolControllerTest.h
         PreciseGotoControllerTest.cc
         PreciseGotoControllerTest.h
         Viewer3DAltitudeResolverTest.cc

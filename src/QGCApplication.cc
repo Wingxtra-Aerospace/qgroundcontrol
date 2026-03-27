@@ -38,6 +38,7 @@
 #include "AudioOutput.h"
 #include "AutoPilotPlugin.h"
 #include "CmdLineOptParser.h"
+#include "DispatchController.h"
 #include "ESP8266ComponentController.h"
 #include "FollowMe.h"
 #include "GeoTagController.h"
@@ -54,6 +55,7 @@
 #include "MissionManager.h"
 #include "MultiVehicleManager.h"
 #include "ParameterManager.h"
+#include "PreFlightMotorSpoolController.h"
 #include "PreciseGotoController.h"
 #include "PositionManager.h"
 #include "QGCCameraManager.h"
@@ -286,6 +288,8 @@ void QGCApplication::init()
     qmlRegisterType<GeoTagController>("QGroundControl.Controllers", 1, 0, "GeoTagController");
     qmlRegisterType<LogDownloadController>("QGroundControl.Controllers", 1, 0, "LogDownloadController");
     qmlRegisterType<MAVLinkConsoleController>("QGroundControl.Controllers", 1, 0, "MAVLinkConsoleController");
+    qmlRegisterType<DispatchController>("QGroundControl.Controllers", 1, 0, "DispatchController");
+    qmlRegisterType<PreFlightMotorSpoolController>("QGroundControl.Controllers", 1, 0, "PreFlightMotorSpoolController");
     qmlRegisterType<PreciseGotoController>("QGroundControl.Controllers", 1, 0, "PreciseGotoController");
 
 

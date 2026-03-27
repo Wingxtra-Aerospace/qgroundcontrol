@@ -3273,9 +3273,9 @@ void Vehicle::setSoloFirmware(bool soloFirmware)
     }
 }
 
-void Vehicle::motorTest(int motor, int percent, int timeoutSecs, bool showError)
+void Vehicle::motorTest(int motor, int percent, int timeoutSecs, bool showError, int testOrder, int motorCount)
 {
-    sendMavCommand(_defaultComponentId, MAV_CMD_DO_MOTOR_TEST, showError, motor, MOTOR_TEST_THROTTLE_PERCENT, percent, timeoutSecs, 0, MOTOR_TEST_ORDER_BOARD);
+    sendMavCommand(_defaultComponentId, MAV_CMD_DO_MOTOR_TEST, showError, motor, MOTOR_TEST_THROTTLE_PERCENT, percent, timeoutSecs, motorCount, testOrder);
 }
 
 QString Vehicle::brandImageIndoor() const
@@ -4015,6 +4015,28 @@ void Vehicle::sendGripperAction(QGCMAVLink::GRIPPER_OPTIONS gripperOption)
         default: 
             break;
     }
+}
+
+void Vehicle::sendRelayAction(int relayIndex, int relayValue)
+{
+    sendMavCommand(
+            _defaultComponentId,
+            MAV_CMD_DO_SET_RELAY,
+            true,                               // show errors
+            relayIndex,                         // Param1: Relay number
+            relayValue,                         // Param2: Relay value
+            0, 0, 0, 0, 0);                    // Param 3 ~ 7 : unused
+}
+
+void Vehicle::sendServoAction(int servoNumber, int pwmValue)
+{
+    sendMavCommand(
+            _defaultComponentId,
+            MAV_CMD_DO_SET_SERVO,
+            true,                               // show errors
+            servoNumber,                        // Param1: Servo number
+            pwmValue,                           // Param2: PWM value
+            0, 0, 0, 0, 0);                    // Param 3 ~ 7 : unused
 }
 
 void Vehicle::setEstimatorOrigin(const QGeoCoordinate& centerCoord)

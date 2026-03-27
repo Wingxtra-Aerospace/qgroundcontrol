@@ -384,7 +384,8 @@ public:
     ///     @param motor Motor number, 1-based
     ///     @param percent 0-no power, 100-full power
     ///     @param timeoutSec Disabled motor after this amount of time
-    Q_INVOKABLE void motorTest(int motor, int percent, int timeoutSecs, bool showError);
+    ///     @param testOrder MAVLink motor test order enum
+    Q_INVOKABLE void motorTest(int motor, int percent, int timeoutSecs, bool showError, int testOrder = MOTOR_TEST_ORDER_BOARD, int motorCount = 0);
 
     enum PIDTuningTelemetryMode {
         ModeDisabled,
@@ -491,6 +492,8 @@ public:
 
     void setGripperAction(GRIPPER_ACTIONS gripperAction);
     Q_INVOKABLE void sendGripperAction(QGCMAVLink::GRIPPER_OPTIONS gripperOption);
+    Q_INVOKABLE void sendRelayAction(int relayIndex, int relayValue);
+    Q_INVOKABLE void sendServoAction(int servoNumber, int pwmValue);
 
     void pairRX(int rxType, int rxSubType);
 

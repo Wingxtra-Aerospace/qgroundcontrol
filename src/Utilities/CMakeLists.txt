@@ -2,6 +2,8 @@ target_sources(${CMAKE_PROJECT_NAME}
     PRIVATE
         DeviceInfo.cc
         DeviceInfo.h
+        DispatchMissionLogic.cc
+        DispatchMissionLogic.h
         JsonHelper.cc
         JsonHelper.h
         PreciseGotoLogic.cc

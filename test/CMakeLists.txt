@@ -107,7 +107,9 @@ add_qgc_test(TerrainQueryTest)
 add_qgc_test(TerrainTileTest)
 
 add_subdirectory(UI)
+add_qgc_test(DispatchControllerTest)
 add_qgc_test(FlyViewMissionCompleteDialogTest)
+add_qgc_test(PreFlightMotorSpoolControllerTest)
 add_qgc_test(PreciseGotoControllerTest)
 add_qgc_test(Viewer3DAltitudeResolverTest)
 
@@ -127,6 +129,7 @@ add_subdirectory(Vehicle)
 # Components
 add_qgc_test(ComponentInformationCacheTest)
 add_qgc_test(ComponentInformationTranslationTest)
+add_qgc_test(DispatchMissionLogicTest)
 add_qgc_test(FTPManagerTest)
 # add_qgc_test(InitialConnectTest)
 add_qgc_test(MAVLinkLogManagerTest)

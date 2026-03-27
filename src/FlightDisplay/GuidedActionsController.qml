@@ -30,6 +30,7 @@ Item {
     property var confirmDialog
     property var guidedValueSlider
     property var preciseGotoDialog
+    property var dispatchDialog
     property var fwdFlightGotoMapCircle
     property var orbitMapCircle
 
@@ -58,6 +59,7 @@ Item {
     readonly property string setWaypointTitle:              qsTr("Set Waypoint")
     readonly property string gotoTitle:                     qsTr("Go To Location")
     readonly property string preciseGotoTitle:              qsTr("Go to Coordinate")
+    readonly property string dispatchTitle:                 qsTr("Dispatch")
     readonly property string vtolTransitionTitle:           qsTr("VTOL Transition")
     readonly property string roiTitle:                      qsTr("ROI")
     readonly property string setHomeTitle:                  qsTr("Set Home")
@@ -85,6 +87,7 @@ Item {
     readonly property string changeAirspeedMessage:             qsTr("Change the equivalent airspeed setpoint.")
     readonly property string gotoMessage:                       qsTr("Move the vehicle to the specified location.")
     readonly property string preciseGotoMessage:                qsTr("Send the vehicle to entered coordinates at a target altitude relative to home.")
+    readonly property string dispatchMessage:                   qsTr("Upload and run a delivery dispatch workflow from Fly View.")
              property string setWaypointMessage:                qsTr("Adjust current waypoint to %1.").arg(_actionData)
     readonly property string orbitMessage:                      qsTr("Orbit the vehicle around the specified location.")
     readonly property string landAbortMessage:                  qsTr("Abort the landing sequence.")
@@ -107,6 +110,7 @@ Item {
     readonly property int actionChangeAlt:                  7
     readonly property int actionGoto:                       8
     readonly property int actionPreciseGoto:                34
+    readonly property int actionDispatch:                   35
     readonly property int actionSetWaypoint:                9
     readonly property int actionOrbit:                      10
     readonly property int actionLandAbort:                  11
@@ -165,6 +169,7 @@ Item {
     property bool showLandAbort:            _guidedActionsEnabled && _vehicleFlying && _fixedWingOnApproach
     property bool showGotoLocation:         _guidedActionsEnabled && _vehicleFlying
     property bool showPreciseGotoLocation:  _guidedActionsEnabled && _vehicleFlying && _activeVehicle && _activeVehicle.guidedModeSupported && _activeVehicle.apmFirmware && _activeVehicle.multiRotor && !_activeVehicle.vtol
+    property bool showDispatch:             _guidedActionsEnabled && _activeVehicle && _activeVehicle.apmFirmware && _activeVehicle.multiRotor && !_activeVehicle.vtol && (_vehicleFlying ? (_vehicleArmed && _activeVehicle.guidedModeSupported) : _activeVehicle.takeoffVehicleSupported)
     property bool showSetHome:              _guidedActionsEnabled
     property bool showGripper:              _initialConnectComplete ? _activeVehicle.hasGripper : false
     property bool showSetEstimatorOrigin:   _activeVehicle && !(_activeVehicle.sensorsPresentBits & Vehicle.SysStatusSensorGPS)
@@ -176,7 +181,9 @@ Item {
     // Note: The '_missionItemCount - 2' is a hack to not trigger resume mission when a mission ends with an RTL item
     property bool showResumeMission:    _activeVehicle && !_vehicleArmed && _vehicleWasFlying && _missionAvailable && _resumeMissionIndex > 0 && (_resumeMissionIndex < _missionItemCount - 2)
 
-    property bool guidedUIVisible:          (confirmDialog ? confirmDialog.visible : false) || (preciseGotoDialog ? preciseGotoDialog.visible : false)
+    property bool guidedUIVisible:          (confirmDialog ? confirmDialog.visible : false) ||
+                                            (preciseGotoDialog ? preciseGotoDialog.visible : false) ||
+                                            (dispatchDialog ? dispatchDialog.visible : false)
 
     property var    _corePlugin:            QGroundControl.corePlugin
     property var    _corePluginOptions:     QGroundControl.corePlugin.options
@@ -293,6 +300,15 @@ Item {
         }
 
         return currentAltitudeMeters
+    }
+
+    function preferredDispatchTransitAltitudeMeters() {
+        const preferredAltitudeMeters = preferredPreciseGotoAltitudeMeters()
+        if (!isNaN(preferredAltitudeMeters) && preferredAltitudeMeters > 0) {
+            return preferredAltitudeMeters
+        }
+
+        return Number(_unitsConversion.appSettingsVerticalDistanceUnitsToMeters(_flyViewSettings.guidedMinimumAltitude.value))
     }
 
     function setupSlider(actionCode) {
@@ -479,6 +495,9 @@ Item {
         if (preciseGotoDialog) {
             preciseGotoDialog.closeDialog(false /* commitIndicator */)
         }
+        if (dispatchDialog) {
+            dispatchDialog.closeDialog(false /* keepSession */)
+        }
     }
 
     function _defaultPreciseGotoCoordinate(actionData) {
@@ -497,6 +516,17 @@ Item {
         }
 
         preciseGotoDialog.openDialog(_defaultPreciseGotoCoordinate(actionData), mapIndicator, preferredPreciseGotoAltitudeMeters())
+        return true
+    }
+
+    function openDispatchDialog(actionData) {
+        if (!dispatchDialog) {
+            return false
+        }
+
+        const targetCoordinate = _defaultPreciseGotoCoordinate(actionData)
+        const transitAltitudeMeters = preferredDispatchTransitAltitudeMeters()
+        dispatchDialog.openDialog(targetCoordinate, transitAltitudeMeters, transitAltitudeMeters)
         return true
     }
 
@@ -630,6 +660,14 @@ Item {
             confirmDialog.title = preciseGotoTitle
             confirmDialog.message = preciseGotoMessage
             confirmDialog.hideTrigger = Qt.binding(function() { return !showPreciseGotoLocation })
+            break;
+        case actionDispatch:
+            if (openDispatchDialog(actionData)) {
+                return
+            }
+            confirmDialog.title = dispatchTitle
+            confirmDialog.message = dispatchMessage
+            confirmDialog.hideTrigger = Qt.binding(function() { return !showDispatch })
             break;
         case actionSetWaypoint:
             confirmDialog.title = setWaypointTitle

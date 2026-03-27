@@ -1,5 +1,9 @@
 target_sources(${CMAKE_PROJECT_NAME}
     PRIVATE
+        DispatchController.cc
+        DispatchController.h
+        PreFlightMotorSpoolController.cc
+        PreFlightMotorSpoolController.h
         PreciseGotoController.cc
         PreciseGotoController.h
 )
@@ -41,6 +45,7 @@ qt_add_qml_module(FlightDisplayModule
         FlyViewWidgetLayer.qml
         GripperMenu.qml
         GuidedActionConfirm.qml
+        GuidedActionDispatch.qml
         GuidedActionGripper.qml
         GuidedActionLand.qml
         GuidedActionPause.qml
@@ -60,6 +65,7 @@ qt_add_qml_module(FlightDisplayModule
         PreFlightCheckList.qml
         PreFlightCheckListShowAction.qml
         PreFlightGPSCheck.qml
+        PreFlightMotorSpoolCheck.qml
         PreFlightRCCheck.qml
         PreFlightSensorsHealthCheck.qml
         PreFlightSoundCheck.qml

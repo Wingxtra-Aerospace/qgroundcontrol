@@ -376,6 +376,15 @@ Item {
             guidedController:       _guidedController
         }
 
+        GuidedActionDispatch {
+            id:                     guidedDispatch
+            anchors.margins:        _toolsMargin
+            anchors.top:            parent.top
+            anchors.horizontalCenter: parent.horizontalCenter
+            z:                      QGroundControl.zOrderTopMost
+            guidedController:       _guidedController
+        }
+
         //-- Guided value slider (e.g. altitude)
         GuidedValueSlider {
             id:                 guidedValueSlider

@@ -18,9 +18,13 @@ import QGroundControl.FlightDisplay
 import QGroundControl.Vehicle
 
 Item {
-    property var model: listModel
+    readonly property bool _showOperationalMotorSpoolChecklist: !!globals.activeVehicle && globals.activeVehicle.apmFirmware && globals.activeVehicle.multiRotor && !globals.activeVehicle.vtol
+
+    property var model: _showOperationalMotorSpoolChecklist ? apmListModel : listModel
+
     PreFlightCheckModel {
         id:     listModel
+
         PreFlightCheckGroup {
             name: qsTr("Multirotor Initial Checks")
 
@@ -47,12 +51,7 @@ Item {
         }
 
         PreFlightCheckGroup {
-            name: qsTr("Please arm the vehicle here")
-
-            PreFlightCheckButton {
-                name:            qsTr("Motors")
-                manualText:      qsTr("Propellers free? Then throttle up gently. Working properly?")
-            }
+            name: qsTr("Mission & System Checks")
 
             PreFlightCheckButton {
                 name:           qsTr("Mission")
@@ -64,9 +63,8 @@ Item {
         }
 
         PreFlightCheckGroup {
-            name: qsTr("Last preparations before launch")
+            name: qsTr("Last Preparations Before Launch")
 
-            // Check list item group 2 - Final checks before launch
             PreFlightCheckButton {
                 name:           qsTr("Payload")
                 manualText:     qsTr("Configured and started? Payload lid closed?")
@@ -81,7 +79,74 @@ Item {
                 name:           qsTr("Flight area")
                 manualText:     qsTr("Launch area and path free of obstacles/people?")
             }
+
+            PreFlightCheckButton {
+                name:            qsTr("Motors")
+                manualText:      qsTr("Propellers free? Then throttle up gently. Working properly?")
+            }
+        }
+    }
+
+    PreFlightCheckModel {
+        id:     apmListModel
+
+        PreFlightCheckGroup {
+            name: qsTr("Multirotor Initial Checks")
+
+            PreFlightCheckButton {
+                name:           qsTr("Hardware")
+                manualText:     qsTr("Props mounted and secured?")
+            }
+
+            PreFlightBatteryCheck {
+                failurePercent:                 40
+                allowFailurePercentOverride:    false
+            }
+
+            PreFlightSensorsHealthCheck {
+            }
+
+            PreFlightGPSCheck {
+                failureSatCount:        9
+                allowOverrideSatCount:  true
+            }
+
+            PreFlightRCCheck {
+            }
+        }
+
+        PreFlightCheckGroup {
+            name: qsTr("Mission & System Checks")
+
+            PreFlightCheckButton {
+                name:           qsTr("Mission")
+                manualText:     qsTr("Please confirm mission is valid (waypoints valid, no terrain collision).")
+            }
+
+            PreFlightSoundCheck {
+            }
+        }
+
+        PreFlightCheckGroup {
+            name: qsTr("Last Preparations Before Launch")
+
+            PreFlightCheckButton {
+                name:           qsTr("Payload")
+                manualText:     qsTr("Configured and started? Payload lid closed?")
+            }
+
+            PreFlightCheckButton {
+                name:           qsTr("Wind & weather")
+                manualText:     qsTr("OK for your platform?")
+            }
+
+            PreFlightCheckButton {
+                name:           qsTr("Flight area")
+                manualText:     qsTr("Launch area and path free of obstacles/people?")
+            }
+
+            PreFlightMotorSpoolCheck {
+            }
         }
     }
 }
-

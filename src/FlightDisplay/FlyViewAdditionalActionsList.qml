@@ -12,7 +12,7 @@ import QtQml
 QtObject {
     property var guidedController
 
-    property bool anyActionAvailable: guidedController.showStartMission || guidedController.showContinueMission || guidedController.showPreciseGotoLocation || guidedController.showChangeAlt ||
+    property bool anyActionAvailable: guidedController.showStartMission || guidedController.showContinueMission || guidedController.showPreciseGotoLocation || guidedController.showDispatch || guidedController.showChangeAlt ||
                                       guidedController.showChangeLoiterRadius ||  guidedController.showLandAbort || guidedController.showChangeSpeed ||
                                       guidedController.showGripper
     property var model: [
@@ -33,6 +33,12 @@ QtObject {
             text:       guidedController.preciseGotoMessage,
             action:     guidedController.actionPreciseGoto,
             visible:    guidedController.showPreciseGotoLocation
+        },
+        {
+            title:      guidedController.dispatchTitle,
+            text:       guidedController.dispatchMessage,
+            action:     guidedController.actionDispatch,
+            visible:    guidedController.showDispatch
         },
         {
             title:      guidedController.changeAltTitle,
