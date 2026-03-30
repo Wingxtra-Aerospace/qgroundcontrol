@@ -36,25 +36,25 @@ void PreciseGotoBackendTest::_testMaxDistanceGuard()
     QVERIFY(result.distanceMeters > 100.0);
 }
 
-void PreciseGotoBackendTest::_testDispatchPlanRequiresClimbFirst()
+void PreciseGotoBackendTest::_testTransitPlanRequiresClimbFirst()
 {
-    const PreciseGoto::DispatchPlan plan = PreciseGoto::buildDispatchPlan(5.0, 80.0, 1.0);
+    const PreciseGoto::TransitPlan plan = PreciseGoto::buildTransitPlan(5.0, 80.0, 1.0);
 
     QVERIFY(plan.valid);
-    QCOMPARE(plan.mode, PreciseGoto::DispatchMode::ClimbBeforeTransit);
+    QCOMPARE(plan.mode, PreciseGoto::TransitMode::ClimbBeforeTransit);
     QCOMPARE(plan.altitudeChangeMeters, 75.0);
 }
 
-void PreciseGotoBackendTest::_testDispatchPlanAllowsDirectTransitAtOrAboveTarget()
+void PreciseGotoBackendTest::_testTransitPlanAllowsDirectTransitAtOrAboveTarget()
 {
-    const PreciseGoto::DispatchPlan atTargetPlan = PreciseGoto::buildDispatchPlan(79.4, 80.0, 1.0);
+    const PreciseGoto::TransitPlan atTargetPlan = PreciseGoto::buildTransitPlan(79.4, 80.0, 1.0);
     QVERIFY(atTargetPlan.valid);
-    QCOMPARE(atTargetPlan.mode, PreciseGoto::DispatchMode::DirectToLocation);
+    QCOMPARE(atTargetPlan.mode, PreciseGoto::TransitMode::DirectToLocation);
     QCOMPARE(atTargetPlan.altitudeChangeMeters, 0.0);
 
-    const PreciseGoto::DispatchPlan aboveTargetPlan = PreciseGoto::buildDispatchPlan(95.0, 80.0, 1.0);
+    const PreciseGoto::TransitPlan aboveTargetPlan = PreciseGoto::buildTransitPlan(95.0, 80.0, 1.0);
     QVERIFY(aboveTargetPlan.valid);
-    QCOMPARE(aboveTargetPlan.mode, PreciseGoto::DispatchMode::DirectToLocation);
+    QCOMPARE(aboveTargetPlan.mode, PreciseGoto::TransitMode::DirectToLocation);
     QCOMPARE(aboveTargetPlan.altitudeChangeMeters, 0.0);
 }
 

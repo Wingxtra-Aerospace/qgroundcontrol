@@ -15,8 +15,8 @@ private slots:
 
     void _testMissingHomeAltitudeGuard();
     void _testMaxDistanceGuard();
-    void _testDispatchPlanRequiresClimbFirst();
-    void _testDispatchPlanAllowsDirectTransitAtOrAboveTarget();
+    void _testTransitPlanRequiresClimbFirst();
+    void _testTransitPlanAllowsDirectTransitAtOrAboveTarget();
     void _testRepositionUsesHomeAmslPlusRelativeAltitude();
     void _testFallbackMissionCoordinateUsesRelativeAltitude();
 };

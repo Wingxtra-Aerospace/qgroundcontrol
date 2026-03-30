@@ -83,7 +83,6 @@
 #include "TerrainTileTest.h"
 
 // UI
-#include "DispatchControllerTest.h"
 #include "FlyViewMissionCompleteDialogTest.h"
 #include "PreFlightMotorSpoolControllerTest.h"
 #include "PreciseGotoControllerTest.h"
@@ -105,7 +104,6 @@
 // Components
 #include "ComponentInformationCacheTest.h"
 #include "ComponentInformationTranslationTest.h"
-#include "DispatchMissionLogicTest.h"
 #include "FTPManagerTest.h"
 // #include "InitialConnectTest.h"
 #include "MAVLinkLogManagerTest.h"
@@ -193,7 +191,6 @@ int runTests(bool stress, QStringView unitTestOptions)
     UT_REGISTER_TEST(TerrainTileTest)
 
     // UI
-    UT_REGISTER_TEST(DispatchControllerTest)
     UT_REGISTER_TEST(FlyViewMissionCompleteDialogTest)
     UT_REGISTER_TEST(PreFlightMotorSpoolControllerTest)
     UT_REGISTER_TEST(PreciseGotoControllerTest)
@@ -215,7 +212,6 @@ int runTests(bool stress, QStringView unitTestOptions)
     // Components
     UT_REGISTER_TEST(ComponentInformationCacheTest)
     UT_REGISTER_TEST(ComponentInformationTranslationTest)
-    UT_REGISTER_TEST(DispatchMissionLogicTest)
     UT_REGISTER_TEST(FTPManagerTest)
     // UT_REGISTER_TEST(InitialConnectTest)
     UT_REGISTER_TEST(MAVLinkLogManagerTest)

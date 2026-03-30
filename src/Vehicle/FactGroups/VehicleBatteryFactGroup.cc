@@ -26,6 +26,7 @@ struct BatteryConfiguration
     int cellCount = 0;
     double fullPackVoltage = qQNaN();
     double emptyPackVoltage = qQNaN();
+    bool manualVoltagePercentEnabled = false;
 };
 
 static bool _isValidPositiveDouble(double value)
@@ -63,8 +64,22 @@ static BatteryConfiguration _resolveBatteryConfiguration(Vehicle *vehicle, uint8
     const int cellCountOverride = batteryIndicatorSettings->cellCountOverride()->rawValue().toInt();
     const double fullCellVoltageOverride = batteryIndicatorSettings->fullCellVoltageOverride()->rawValue().toDouble();
     const double emptyCellVoltageOverride = batteryIndicatorSettings->emptyCellVoltageOverride()->rawValue().toDouble();
+    const bool fullCellVoltageOverrideValid = _isValidPositiveDouble(fullCellVoltageOverride);
+    const bool emptyCellVoltageOverrideValid = _isValidPositiveDouble(emptyCellVoltageOverride);
+
+    auto applyCellVoltageConfiguration = [&config, fullCellVoltageOverride, emptyCellVoltageOverride, fullCellVoltageOverrideValid, emptyCellVoltageOverrideValid]() {
+        if ((config.cellCount > 0) && fullCellVoltageOverrideValid) {
+            config.fullPackVoltage = fullCellVoltageOverride * static_cast<double>(config.cellCount);
+        }
+        if ((config.cellCount > 0) && emptyCellVoltageOverrideValid) {
+            config.emptyPackVoltage = emptyCellVoltageOverride * static_cast<double>(config.cellCount);
+        }
+        config.manualVoltagePercentEnabled = (config.cellCount > 0) && fullCellVoltageOverrideValid && emptyCellVoltageOverrideValid;
+    };
+
     if (cellCountOverride > 0) {
         config.cellCount = cellCountOverride;
+        applyCellVoltageConfiguration();
     }
 
     const int batteryIndex = static_cast<int>(batteryId) + 1;
@@ -79,14 +94,11 @@ static BatteryConfiguration _resolveBatteryConfiguration(Vehicle *vehicle, uint8
         if (config.cellCount <= 0) {
             config.cellCount = detectedCellCount;
         }
-        if ((config.cellCount > 0) && _isValidPositiveDouble(fullCellVoltageOverride)) {
-            config.fullPackVoltage = fullCellVoltageOverride * static_cast<double>(config.cellCount);
-        } else if (_tryGetParameterDouble(vehicle, px4FullCellVoltageParam, px4FullCellVoltage)) {
+        applyCellVoltageConfiguration();
+        if (!_isValidPositiveDouble(config.fullPackVoltage) && _tryGetParameterDouble(vehicle, px4FullCellVoltageParam, px4FullCellVoltage)) {
             config.fullPackVoltage = px4FullCellVoltage * static_cast<double>(config.cellCount);
         }
-        if ((config.cellCount > 0) && _isValidPositiveDouble(emptyCellVoltageOverride)) {
-            config.emptyPackVoltage = emptyCellVoltageOverride * static_cast<double>(config.cellCount);
-        } else if (_tryGetParameterDouble(vehicle, px4EmptyCellVoltageParam, px4EmptyCellVoltage)) {
+        if (!_isValidPositiveDouble(config.emptyPackVoltage) && _tryGetParameterDouble(vehicle, px4EmptyCellVoltageParam, px4EmptyCellVoltage)) {
             config.emptyPackVoltage = px4EmptyCellVoltage * static_cast<double>(config.cellCount);
         }
         return config;
@@ -96,14 +108,11 @@ static BatteryConfiguration _resolveBatteryConfiguration(Vehicle *vehicle, uint8
         if (config.cellCount <= 0) {
             config.cellCount = detectedCellCount;
         }
-        if ((config.cellCount > 0) && _isValidPositiveDouble(fullCellVoltageOverride)) {
-            config.fullPackVoltage = fullCellVoltageOverride * static_cast<double>(config.cellCount);
-        } else if (_tryGetParameterDouble(vehicle, QStringLiteral("BAT1_V_CHARGED"), px4FullCellVoltage)) {
+        applyCellVoltageConfiguration();
+        if (!_isValidPositiveDouble(config.fullPackVoltage) && _tryGetParameterDouble(vehicle, QStringLiteral("BAT1_V_CHARGED"), px4FullCellVoltage)) {
             config.fullPackVoltage = px4FullCellVoltage * static_cast<double>(config.cellCount);
         }
-        if ((config.cellCount > 0) && _isValidPositiveDouble(emptyCellVoltageOverride)) {
-            config.emptyPackVoltage = emptyCellVoltageOverride * static_cast<double>(config.cellCount);
-        } else if (_tryGetParameterDouble(vehicle, QStringLiteral("BAT1_V_EMPTY"), px4EmptyCellVoltage)) {
+        if (!_isValidPositiveDouble(config.emptyPackVoltage) && _tryGetParameterDouble(vehicle, QStringLiteral("BAT1_V_EMPTY"), px4EmptyCellVoltage)) {
             config.emptyPackVoltage = px4EmptyCellVoltage * static_cast<double>(config.cellCount);
         }
         return config;
@@ -122,14 +131,7 @@ static BatteryConfiguration _resolveBatteryConfiguration(Vehicle *vehicle, uint8
     }
     if ((config.cellCount <= 0) && (apmCellCount > 0)) {
         config.cellCount = apmCellCount;
-    }
-
-    if ((config.cellCount > 0) && _isValidPositiveDouble(fullCellVoltageOverride)) {
-        config.fullPackVoltage = fullCellVoltageOverride * static_cast<double>(config.cellCount);
-    }
-
-    if ((config.cellCount > 0) && _isValidPositiveDouble(emptyCellVoltageOverride)) {
-        config.emptyPackVoltage = emptyCellVoltageOverride * static_cast<double>(config.cellCount);
+        applyCellVoltageConfiguration();
     }
 
     const bool isVTOLVehicle = QGCMAVLink::isVTOL(vehicle->vehicleType());
@@ -180,17 +182,34 @@ static BatteryConfiguration _resolveBatteryConfiguration(Vehicle *vehicle, uint8
     return config;
 }
 
+static bool _canCalculateVoltagePercent(const BatteryConfiguration &config, double totalVoltage)
+{
+    return _isValidPositiveDouble(config.fullPackVoltage) &&
+           _isValidPositiveDouble(config.emptyPackVoltage) &&
+           qIsFinite(totalVoltage) &&
+           (config.fullPackVoltage > config.emptyPackVoltage);
+}
+
+static double _calculateVoltagePercent(const BatteryConfiguration &config, double totalVoltage)
+{
+    const double calculatedPercent = ((totalVoltage - config.emptyPackVoltage) / (config.fullPackVoltage - config.emptyPackVoltage)) * 100.0;
+    return qBound(0.0, calculatedPercent, 100.0);
+}
+
 static double _calculateDisplayPercent(const BatteryConfiguration &config, double totalVoltage, double reportedPercent)
 {
-    if (_isValidPositiveDouble(config.fullPackVoltage) &&
-        _isValidPositiveDouble(config.emptyPackVoltage) &&
-        qIsFinite(totalVoltage) &&
-        (config.fullPackVoltage > config.emptyPackVoltage)) {
-        const double calculatedPercent = ((totalVoltage - config.emptyPackVoltage) / (config.fullPackVoltage - config.emptyPackVoltage)) * 100.0;
-        return qBound(0.0, calculatedPercent, 100.0);
+    const bool reportedPercentValid = qIsFinite(reportedPercent);
+    const bool voltagePercentAvailable = _canCalculateVoltagePercent(config, totalVoltage);
+
+    if (reportedPercentValid && !config.manualVoltagePercentEnabled) {
+        return qBound(0.0, reportedPercent, 100.0);
     }
 
-    if (qIsFinite(reportedPercent)) {
+    if (voltagePercentAvailable) {
+        return _calculateVoltagePercent(config, totalVoltage);
+    }
+
+    if (reportedPercentValid) {
         return qBound(0.0, reportedPercent, 100.0);
     }
 

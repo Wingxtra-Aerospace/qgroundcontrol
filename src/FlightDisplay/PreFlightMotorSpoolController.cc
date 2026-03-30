@@ -10,7 +10,7 @@ constexpr int kMotorSpinDurationMilliseconds = 2000;
 constexpr int kNoticeDurationMilliseconds = 4200;
 constexpr int kAbortSettleMilliseconds = 1000;
 constexpr const char *kSpinPowerSettingsKey = "PreFlight/MotorSpoolPowerPercent";
-constexpr const char *kLegacyDispatchSpinPowerSettingsKey = "Dispatch/SpinPowerPercent";
+constexpr const char *kLegacyMotorSpoolSettingsKey = "Dispatch/SpinPowerPercent";
 
 QString failureText(const QString &action, Vehicle::MavCmdResultFailureCode_t failureCode, int commandResult)
 {
@@ -390,7 +390,7 @@ int PreFlightMotorSpoolController::_loadSpinPowerSetting() const
         return qBound(5, settings.value(QLatin1String(kSpinPowerSettingsKey), 10).toInt(), 15);
     }
 
-    return qBound(5, settings.value(QLatin1String(kLegacyDispatchSpinPowerSettingsKey), 10).toInt(), 15);
+    return qBound(5, settings.value(QLatin1String(kLegacyMotorSpoolSettingsKey), 10).toInt(), 15);
 }
 
 void PreFlightMotorSpoolController::_saveSpinPowerSetting() const

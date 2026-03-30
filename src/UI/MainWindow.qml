@@ -71,6 +71,8 @@ ApplicationWindow {
     }
 
     readonly property real      _topBottomMargins:          ScreenTools.defaultFontPixelHeight * 0.5
+    readonly property int       _planEntryStandard:         0
+    readonly property int       _planEntryDispatch:         1
     property bool               _showFlyView:               true
     property bool               _accessibilityModeEnabled:  _uiPreferences.accessibilityModeEnabled
     property bool               _reducedMotionEnabled:      _uiPreferences.reducedMotionEnabled
@@ -319,7 +321,10 @@ ApplicationWindow {
         return globals.validationErrorCount <= previousValidationErrorCount
     }
 
-    function showPlanView() {
+    function showPlanView(planEntryMode = _planEntryStandard) {
+        if (planView) {
+            planView.planEntryMode = planEntryMode
+        }
         if (_showFlyView) {
             _dismissFlyViewControlsPopup()
             _showFlyView = false

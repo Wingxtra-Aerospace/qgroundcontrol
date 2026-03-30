@@ -137,7 +137,6 @@ private slots:
 private:
     void _commonInit                (void);
     void _showPlanFromManagerVehicle(void);
-
     MultiVehicleManager*    _multiVehicleMgr =          nullptr;
     Vehicle*                _controllerVehicle =        nullptr;    ///< Offline controller vehicle
     Vehicle*                _managerVehicle =           nullptr;    ///< Either active vehicle or _controllerVehicle if none

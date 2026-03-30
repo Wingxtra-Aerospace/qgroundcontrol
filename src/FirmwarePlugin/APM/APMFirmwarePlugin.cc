@@ -976,9 +976,9 @@ void APMFirmwarePlugin::guidedModeGotoLocationWithRelativeAltitude(Vehicle *vehi
         return;
     }
 
-    const PreciseGoto::DispatchPlan dispatchPlan =
-        PreciseGoto::buildDispatchPlan(currentAltitudeRelativeMeters, targetAltitudeRel, kPreciseGotoAltitudeToleranceMeters);
-    if (!dispatchPlan.valid) {
+    const PreciseGoto::TransitPlan transitPlan =
+        PreciseGoto::buildTransitPlan(currentAltitudeRelativeMeters, targetAltitudeRel, kPreciseGotoAltitudeToleranceMeters);
+    if (!transitPlan.valid) {
         qgcApp()->showTransientTopMessage(tr("Unable to go to location, altitude inputs are invalid."),
                                           tr("Guided Action"),
                                           kGuidedNoticeDurationMs,
@@ -988,14 +988,14 @@ void APMFirmwarePlugin::guidedModeGotoLocationWithRelativeAltitude(Vehicle *vehi
 
     instanceData->clearQueuedPreciseGoto();
 
-    if (dispatchPlan.mode == PreciseGoto::DispatchMode::ClimbBeforeTransit) {
+    if (transitPlan.mode == PreciseGoto::TransitMode::ClimbBeforeTransit) {
         instanceData->queuePreciseGotoAfterClimb(gotoCoord, targetAltitudeRel);
         qgcApp()->showTransientTopMessage(tr("Climbing to %1 m above home before proceeding to the target coordinate.")
                                               .arg(QString::number(targetAltitudeRel, 'f', 1)),
                                           tr("Guided Action"),
                                           kGuidedNoticeDurationMs,
                                           QStringLiteral("info"));
-        if (!_guidedModeChangeAltitudeImpl(vehicle, dispatchPlan.altitudeChangeMeters, true)) {
+        if (!_guidedModeChangeAltitudeImpl(vehicle, transitPlan.altitudeChangeMeters, true)) {
             instanceData->clearQueuedPreciseGoto();
         }
         return;

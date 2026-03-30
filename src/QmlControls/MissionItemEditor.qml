@@ -26,7 +26,6 @@ Rectangle {
     property var    masterController
     property var    missionItem         ///< MissionItem associated with this editor
     property bool   readOnly            ///< true: read only view, false: full editing view
-
     signal clicked
     signal remove
     signal selectNextNotReadyItem

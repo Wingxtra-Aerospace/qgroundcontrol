@@ -26,15 +26,15 @@ struct GuardResult
     }
 };
 
-enum class DispatchMode {
+enum class TransitMode {
     DirectToLocation,
     ClimbBeforeTransit,
 };
 
-struct DispatchPlan
+struct TransitPlan
 {
     bool valid = false;
-    DispatchMode mode = DispatchMode::DirectToLocation;
+    TransitMode mode = TransitMode::DirectToLocation;
     double altitudeChangeMeters = 0.0;
 };
 
@@ -43,9 +43,9 @@ struct DispatchPlan
                                                  const QGeoCoordinate &homePosition,
                                                  double maxDistanceMeters);
 
-[[nodiscard]] DispatchPlan buildDispatchPlan(double currentAltitudeRelativeMeters,
-                                             double targetAltitudeRelativeMeters,
-                                             double altitudeToleranceMeters);
+[[nodiscard]] TransitPlan buildTransitPlan(double currentAltitudeRelativeMeters,
+                                           double targetAltitudeRelativeMeters,
+                                           double altitudeToleranceMeters);
 
 [[nodiscard]] double repositionTargetAmsl(const QGeoCoordinate &homePosition, double targetAltitudeRelativeMeters);
 

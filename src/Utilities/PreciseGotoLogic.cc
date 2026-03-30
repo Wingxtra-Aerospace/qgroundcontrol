@@ -35,11 +35,11 @@ GuardResult validateVehicleRequest(const QGeoCoordinate &vehicleCoordinate,
     return result;
 }
 
-DispatchPlan buildDispatchPlan(double currentAltitudeRelativeMeters,
-                               double targetAltitudeRelativeMeters,
-                               double altitudeToleranceMeters)
+TransitPlan buildTransitPlan(double currentAltitudeRelativeMeters,
+                             double targetAltitudeRelativeMeters,
+                             double altitudeToleranceMeters)
 {
-    DispatchPlan plan;
+    TransitPlan plan;
 
     if (qIsNaN(currentAltitudeRelativeMeters) || qIsNaN(targetAltitudeRelativeMeters) || qIsNaN(altitudeToleranceMeters) || altitudeToleranceMeters < 0.0) {
         return plan;
@@ -47,7 +47,7 @@ DispatchPlan buildDispatchPlan(double currentAltitudeRelativeMeters,
 
     plan.valid = true;
     if (currentAltitudeRelativeMeters + altitudeToleranceMeters < targetAltitudeRelativeMeters) {
-        plan.mode = DispatchMode::ClimbBeforeTransit;
+        plan.mode = TransitMode::ClimbBeforeTransit;
         plan.altitudeChangeMeters = targetAltitudeRelativeMeters - currentAltitudeRelativeMeters;
     }
 

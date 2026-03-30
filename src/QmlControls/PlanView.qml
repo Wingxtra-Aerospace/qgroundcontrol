@@ -32,6 +32,12 @@ Item {
     id: _root
 
     property bool planControlColapsed: false
+    readonly property int planEntryModeStandard: 0
+    readonly property int planEntryModeDispatch: 1
+    property int planEntryMode: planEntryModeStandard
+    readonly property bool isDispatchEntry: planEntryMode === planEntryModeDispatch
+    readonly property real _dispatchDefaultHoverSpeed: 10
+    readonly property real _dispatchDefaultTakeoffAltitude: 80
 
     readonly property int   _decimalPlaces:             8
     readonly property real  _margin:                    ScreenTools.defaultFontPixelHeight * 0.5
@@ -66,6 +72,30 @@ Item {
     property int _uploadUiState:                        _uploadUiHidden
     property bool _uploadSessionActive:                 false
     property real _normalizedUploadProgressPct:         _missionController ? Math.max(0.0, Math.min(1.0, _missionController.progressPct)) : 0
+    readonly property int _mavCmdWaypoint:              16
+    readonly property int _mavCmdRTL:                   20
+    readonly property int _mavCmdLoiterToAlt:           31
+
+    property string _dispatchTransitAltitudeText:       "80"
+    property bool _dispatchPickupEnabled:               true
+    property string _dispatchPickupCoordinateText:      ""
+    property string _dispatchPickupAltitudeText:        "15"
+    property string _dispatchDeliveryCoordinateText:    ""
+    property string _dispatchDeliveryAltitudeText:      "15"
+
+    property var _dispatchTakeoffItem:                  null
+    property var _dispatchPickupTransitItem:            null
+    property var _dispatchPickupLoiterItem:             null
+    property var _dispatchPickupClimbItem:              null
+    property var _dispatchDeliveryTransitItem:          null
+    property var _dispatchDeliveryLoiterItem:           null
+    property var _dispatchDeliveryClimbItem:            null
+    property var _dispatchRTLItem:                      null
+    property var  _dispatchTrackedVehicle:              QGroundControl.multiVehicleManager.activeVehicle
+    property bool _dispatchVehicleArmed:                _dispatchTrackedVehicle ? _dispatchTrackedVehicle.armed : true
+    property bool _dispatchVehicleInMissionMode:        _dispatchTrackedVehicle ? (_dispatchTrackedVehicle.flightMode === _dispatchTrackedVehicle.missionFlightMode) : false
+    property bool _dispatchVehicleWasArmed:             false
+    property bool _dispatchVehicleWasInMissionMode:     false
 
     readonly property var       _layers:                    [_layerMission, _layerGeoFence, _layerRallyPoints]
     readonly property var       _layersUTMSP:               [_layerMission, _layerRallyPoints, _layerUTMSP] //Adds additional UTMSP layer
@@ -85,6 +115,226 @@ Item {
         return coordinate
     }
 
+    function _dispatchParseNumber(text) {
+        var value = parseFloat(String(text).trim())
+        return isNaN(value) ? Number.NaN : value
+    }
+
+    function _dispatchCoordinateIsValid(latitude, longitude) {
+        return !isNaN(latitude) && !isNaN(longitude) &&
+                latitude >= -90 && latitude <= 90 &&
+                longitude >= -180 && longitude <= 180
+    }
+
+    function _dispatchCoordinateFromText(text) {
+        return _dispatchParseCoordinateText(text)
+    }
+
+    function _dispatchParseCoordinateText(text) {
+        var tokens = String(text).trim().split(",")
+        if (tokens.length !== 2) {
+            return undefined
+        }
+
+        var latitude = parseFloat(tokens[0].trim())
+        var longitude = parseFloat(tokens[1].trim())
+        return _dispatchCoordinateIsValid(latitude, longitude)
+            ? QtPositioning.coordinate(latitude, longitude)
+            : undefined
+    }
+
+    function _dispatchApplyCoordinateText(pickupField) {
+        var sourceText = pickupField ? _dispatchPickupCoordinateText : _dispatchDeliveryCoordinateText
+        var parsedCoordinate = _dispatchParseCoordinateText(sourceText)
+        if (!parsedCoordinate) {
+            _syncDispatchMissionTemplate()
+            return
+        }
+
+        var normalizedText = parsedCoordinate.latitude.toFixed(_decimalPlaces) + ", " + parsedCoordinate.longitude.toFixed(_decimalPlaces)
+        if (pickupField) {
+            _dispatchPickupCoordinateText = normalizedText
+        } else {
+            _dispatchDeliveryCoordinateText = normalizedText
+        }
+
+        _syncDispatchMissionTemplate()
+    }
+
+    function _clearDispatchManagedItemRefs() {
+        _dispatchTakeoffItem = null
+        _dispatchPickupTransitItem = null
+        _dispatchPickupLoiterItem = null
+        _dispatchPickupClimbItem = null
+        _dispatchDeliveryTransitItem = null
+        _dispatchDeliveryLoiterItem = null
+        _dispatchDeliveryClimbItem = null
+        _dispatchRTLItem = null
+    }
+
+    function _resetDispatchFieldValues() {
+        _dispatchTransitAltitudeText = _dispatchDefaultTakeoffAltitude.toFixed(0)
+        _dispatchPickupEnabled = true
+        _dispatchPickupCoordinateText = ""
+        _dispatchPickupAltitudeText = "15"
+        _dispatchDeliveryCoordinateText = ""
+        _dispatchDeliveryAltitudeText = "15"
+    }
+
+    function _resetDispatchPlannerState() {
+        _clearDispatchManagedItemRefs()
+        _resetDispatchFieldValues()
+    }
+
+    function _resetDispatchMissionCycleState() {
+        _dispatchVehicleWasArmed = false
+        _dispatchVehicleWasInMissionMode = false
+    }
+
+    function _dispatchMissionItemIndex(item) {
+        if (!item) {
+            return -1
+        }
+
+        for (var i = 0; i < _missionController.visualItems.count; i++) {
+            if (_missionController.visualItems.get(i) === item) {
+                return i
+            }
+        }
+
+        return -1
+    }
+
+    function _dispatchRemoveManagedItem(propertyName) {
+        var item = _root[propertyName]
+        var itemIndex = _dispatchMissionItemIndex(item)
+        if (itemIndex !== -1) {
+            _missionController.removeVisualItem(itemIndex)
+        }
+        _root[propertyName] = null
+    }
+
+    function _dispatchConfigureItem(item, command, coordinate, altitude) {
+        if (!item) {
+            return
+        }
+
+        item.command = command
+        if (coordinate) {
+            item.coordinate = coordinate
+        }
+        if (item.specifiesAltitude && !isNaN(altitude)) {
+            item.altitudeMode = QGroundControl.AltitudeModeCalcAboveTerrain
+            item.altitude.rawValue = altitude
+        }
+    }
+
+    function _dispatchEnsureTakeoffItem() {
+        var takeoffItem = _missionController.takeoffMissionItem
+        if (!takeoffItem) {
+            takeoffItem = _missionController.insertTakeoffItem(QtPositioning.coordinate(), 1, false)
+        }
+
+        _dispatchTakeoffItem = takeoffItem
+
+        var transitAltitude = _dispatchParseNumber(_dispatchTransitAltitudeText)
+        if (takeoffItem && takeoffItem.specifiesAltitude && !isNaN(transitAltitude)) {
+            takeoffItem.altitude.rawValue = transitAltitude
+        }
+
+        return takeoffItem
+    }
+
+    function _dispatchInsertManagedItem(propertyName, insertIndex, command, coordinate, altitude) {
+        var item = _missionController.insertSimpleMissionItem(coordinate || QtPositioning.coordinate(), insertIndex, false)
+        _root[propertyName] = item
+        _dispatchConfigureItem(item, command, coordinate, altitude)
+        return item
+    }
+
+    function _dispatchEnsureRTLAtMissionEnd() {
+        var lastItem = _missionController.visualItems.count > 1 ? _missionController.visualItems.get(_missionController.visualItems.count - 1) : null
+        if (lastItem && lastItem.command === _mavCmdRTL) {
+            _dispatchRTLItem = lastItem
+            return lastItem
+        }
+
+        _dispatchRTLItem = _missionController.insertLandItem(QtPositioning.coordinate(), -1, false)
+        return _dispatchRTLItem
+    }
+
+    function _syncDispatchMissionTemplate() {
+        if (!isDispatchEntry || !_missionController) {
+            return
+        }
+
+        _missionController.globalAltitudeMode = QGroundControl.AltitudeModeCalcAboveTerrain
+        _appSettings.offlineEditingHoverSpeed.rawValue = _dispatchDefaultHoverSpeed
+
+        var takeoffItem = _dispatchEnsureTakeoffItem()
+        var transitAltitude = _dispatchParseNumber(_dispatchTransitAltitudeText)
+        var pickupCoordinate = _dispatchPickupEnabled ? _dispatchCoordinateFromText(_dispatchPickupCoordinateText) : undefined
+        var pickupAltitude = _dispatchParseNumber(_dispatchPickupAltitudeText)
+        var deliveryCoordinate = _dispatchCoordinateFromText(_dispatchDeliveryCoordinateText)
+        var deliveryAltitude = _dispatchParseNumber(_dispatchDeliveryAltitudeText)
+
+        _dispatchRemoveManagedItem("_dispatchPickupTransitItem")
+        _dispatchRemoveManagedItem("_dispatchPickupLoiterItem")
+        _dispatchRemoveManagedItem("_dispatchPickupClimbItem")
+        _dispatchRemoveManagedItem("_dispatchDeliveryTransitItem")
+        _dispatchRemoveManagedItem("_dispatchDeliveryLoiterItem")
+        _dispatchRemoveManagedItem("_dispatchDeliveryClimbItem")
+        _dispatchRemoveManagedItem("_dispatchRTLItem")
+
+        var insertIndex = Math.max(_dispatchMissionItemIndex(takeoffItem), 0) + 1
+
+        if (_dispatchPickupEnabled && pickupCoordinate) {
+            _dispatchInsertManagedItem("_dispatchPickupTransitItem", insertIndex++, _mavCmdWaypoint, pickupCoordinate, transitAltitude)
+            _dispatchInsertManagedItem("_dispatchPickupLoiterItem", insertIndex++, _mavCmdLoiterToAlt, pickupCoordinate, pickupAltitude)
+            _dispatchInsertManagedItem("_dispatchPickupClimbItem", insertIndex++, _mavCmdWaypoint, pickupCoordinate, transitAltitude)
+        }
+
+        if (deliveryCoordinate) {
+            _dispatchInsertManagedItem("_dispatchDeliveryTransitItem", insertIndex++, _mavCmdWaypoint, deliveryCoordinate, transitAltitude)
+            _dispatchInsertManagedItem("_dispatchDeliveryLoiterItem", insertIndex++, _mavCmdLoiterToAlt, deliveryCoordinate, deliveryAltitude)
+            _dispatchInsertManagedItem("_dispatchDeliveryClimbItem", insertIndex++, _mavCmdWaypoint, deliveryCoordinate, transitAltitude)
+            _dispatchEnsureRTLAtMissionEnd()
+        }
+    }
+
+    function _showFilePlannerPanel() {
+        if (!toolStrip) {
+            return
+        }
+
+        if (toolStrip._dropPanel.visible) {
+            toolStrip._dropPanel.hide()
+        }
+
+        toolStrip.simulateClick(toolStrip.fileButtonIndex)
+    }
+
+    function _shouldReloadPlanFromVehicle() {
+        if (!_planMasterController || _planMasterController.offline || _planMasterController.syncInProgress) {
+            return false
+        }
+
+        if (_planMasterController.dirty) {
+            return false
+        }
+
+        return !_planMasterController.containsItems
+    }
+
+    function _restorePlanFromVehicleIfNeeded() {
+        if (_shouldReloadPlanFromVehicle()) {
+            _planMasterController.showPlanFromManagerVehicle()
+            return true
+        }
+
+        return false
+    }
+
     property bool _firstMissionLoadComplete:    false
     property bool _firstFenceLoadComplete:      false
     property bool _firstRallyLoadComplete:      false
@@ -101,9 +351,43 @@ Item {
         if(visible) {
             editorMap.zoomLevel = QGroundControl.flightMapZoom
             editorMap.center    = QGroundControl.flightMapPosition
-            if (!_planMasterController.containsItems) {
+            if (isDispatchEntry) {
+                _resetDispatchPlannerState()
+                _restorePlanFromVehicleIfNeeded()
+                _showFilePlannerPanel()
+            } else if (!_restorePlanFromVehicleIfNeeded() && !_planMasterController.containsItems) {
                 toolStrip.simulateClick(toolStrip.fileButtonIndex)
             }
+        }
+    }
+
+    onPlanEntryModeChanged: {
+        if (visible && isDispatchEntry) {
+            _resetDispatchPlannerState()
+            _restorePlanFromVehicleIfNeeded()
+            _showFilePlannerPanel()
+        } else if (visible) {
+            _restorePlanFromVehicleIfNeeded()
+        }
+    }
+
+    on_DispatchTrackedVehicleChanged: _resetDispatchMissionCycleState()
+
+    on_DispatchVehicleArmedChanged: {
+        if (_dispatchVehicleArmed) {
+            _dispatchVehicleWasArmed = true
+            _dispatchVehicleWasInMissionMode = _dispatchVehicleInMissionMode
+        } else {
+            if (_dispatchVehicleWasArmed && _dispatchVehicleWasInMissionMode) {
+                _resetDispatchPlannerState()
+            }
+            _resetDispatchMissionCycleState()
+        }
+    }
+
+    on_DispatchVehicleInMissionModeChanged: {
+        if (_dispatchVehicleArmed && _dispatchVehicleInMissionMode) {
+            _dispatchVehicleWasInMissionMode = true
         }
     }
 
@@ -717,7 +1001,7 @@ Item {
                         text:               _missionController.isROIActive ? qsTr("Cancel ROI") : qsTr("ROI")
                         iconSource:         "/qmlimages/MapAddMission.svg"
                         enabled:            !_missionController.onlyInsertTakeoffValid
-                        visible:            toolStrip._isMissionLayer && _planMasterController.controllerVehicle.roiModeSupported
+                        visible:            toolStrip._isMissionLayer && !_root.isDispatchEntry && _planMasterController.controllerVehicle.roiModeSupported
                         checkable:          !_missionController.isROIActive
                         onCheckedChanged:   _addROIOnClick = checked
                         onTriggered: {
@@ -733,7 +1017,7 @@ Item {
                         text:               _singleComplexItem ? _missionController.complexMissionItemNames[0] : qsTr("Pattern")
                         iconSource:         "/qmlimages/MapDrawShape.svg"
                         enabled:            _missionController.flyThroughCommandsAllowed
-                        visible:            toolStrip._isMissionLayer
+                        visible:            toolStrip._isMissionLayer && !_root.isDispatchEntry
                         dropPanelComponent: _singleComplexItem ? undefined : patternDropPanel
                         onTriggered: {
                             toolStrip.allAddClickBoolsOff()
@@ -1095,6 +1379,7 @@ Item {
                 Layout.fillWidth:   true
                 text:               qsTr("Create Plan")
                 showSpacer:         false
+                visible:            !_root.isDispatchEntry
             }
 
             GridLayout {
@@ -1102,7 +1387,7 @@ Item {
                 columnSpacing:      _margin
                 rowSpacing:         _margin
                 Layout.fillWidth:   true
-                visible:            createSection.checked
+                visible:            createSection.visible && createSection.checked
 
                 Repeater {
                     model: _planMasterController.planCreators
@@ -1154,6 +1439,118 @@ Item {
                                 var centerPoint = Qt.point(editorMap.centerViewport.left + (editorMap.centerViewport.width / 2), editorMap.centerViewport.top + (editorMap.centerViewport.height / 2))
                                 return editorMap.toCoordinate(centerPoint, false /* clipToViewPort */)
                             }
+                        }
+                    }
+                }
+            }
+
+            SectionHeader {
+                id:                 dispatchSection
+                Layout.fillWidth:   true
+                text:               qsTr("Dispatch Route")
+                visible:            _root.isDispatchEntry
+                checked:            true
+            }
+
+            ColumnLayout {
+                Layout.fillWidth:   true
+                spacing:            _margin
+                visible:            dispatchSection.visible && dispatchSection.checked
+
+                QGCLabel {
+                    Layout.fillWidth:   true
+                    wrapMode:           Text.WordWrap
+                    text:               qsTr("Transit altitude is used for takeoff, travel legs, climb-out after pickup or delivery, and the climb before RTL.")
+                }
+
+                GridLayout {
+                    Layout.fillWidth:   true
+                    columns:            2
+                    columnSpacing:      _margin
+                    rowSpacing:         _margin
+
+                    QGCLabel { text: qsTr("Transit Altitude") }
+                    QGCTextField {
+                        Layout.fillWidth:   true
+                        text:               _root._dispatchTransitAltitudeText
+                        inputMethodHints:   Qt.ImhFormattedNumbersOnly
+                        onEditingFinished: {
+                            _root._dispatchTransitAltitudeText = text.trim()
+                            _root._syncDispatchMissionTemplate()
+                        }
+                    }
+                }
+
+                QGCCheckBox {
+                    text:       qsTr("Pickup from separate location")
+                    checked:    _root._dispatchPickupEnabled
+                    onClicked: {
+                        _root._dispatchPickupEnabled = checked
+                        _root._syncDispatchMissionTemplate()
+                    }
+                }
+
+                QGCLabel {
+                    Layout.fillWidth:   true
+                    wrapMode:           Text.WordWrap
+                    text:               qsTr("If unchecked, package pickup is assumed to be from base.")
+                }
+
+                GridLayout {
+                    Layout.fillWidth:   true
+                    columns:            2
+                    columnSpacing:      _margin
+                    rowSpacing:         _margin
+                    visible:            _root._dispatchPickupEnabled
+
+                    QGCLabel { text: qsTr("Pickup lat,lon") }
+                    QGCTextField {
+                        Layout.fillWidth:   true
+                        text:               _root._dispatchPickupCoordinateText
+                        placeholderText:    qsTr("latitude, longitude")
+                        onEditingFinished: {
+                            _root._dispatchPickupCoordinateText = text.trim()
+                            _root._dispatchApplyCoordinateText(true)
+                        }
+                    }
+
+                    QGCLabel { text: qsTr("Pickup Alt (loiter)") }
+                    QGCTextField {
+                        Layout.fillWidth:   true
+                        text:               _root._dispatchPickupAltitudeText
+                        inputMethodHints:   Qt.ImhFormattedNumbersOnly
+                        onEditingFinished: {
+                            _root._dispatchPickupAltitudeText = text.trim()
+                            _root._syncDispatchMissionTemplate()
+                        }
+                    }
+                }
+
+                GridLayout {
+                    Layout.fillWidth:   true
+                    columns:            2
+                    columnSpacing:      _margin
+                    rowSpacing:         _margin
+
+                    QGCLabel { text: qsTr("Delivery lat,lon") }
+                    QGCTextField {
+                        Layout.fillWidth:   true
+                        text:               _root._dispatchDeliveryCoordinateText
+                        placeholderText:    qsTr("latitude, longitude")
+                        onEditingFinished: {
+                            _root._dispatchDeliveryCoordinateText = text.trim()
+                            _root._dispatchApplyCoordinateText(false)
+                        }
+                    }
+
+                    QGCLabel { text: qsTr("Delivery Alt (loiter)") }
+                    QGCTextField {
+                        Layout.fillWidth:   true
+                        text:               _root._dispatchDeliveryAltitudeText
+                        inputMethodHints:   Qt.ImhFormattedNumbersOnly
+                        onEditingFinished: {
+                            _root._dispatchDeliveryAltitudeText = text.trim()
+                            _root._syncDispatchMissionTemplate()
                         }
                     }
                 }

@@ -8,7 +8,7 @@
 namespace {
 
 constexpr const char *kSpinPowerSettingsKey = "PreFlight/MotorSpoolPowerPercent";
-constexpr const char *kLegacyDispatchSpinPowerSettingsKey = "Dispatch/SpinPowerPercent";
+constexpr const char *kLegacyMotorSpoolSettingsKey = "Dispatch/SpinPowerPercent";
 
 }
 
@@ -18,14 +18,14 @@ void PreFlightMotorSpoolControllerTest::init()
 
     QSettings settings;
     settings.remove(QLatin1String(kSpinPowerSettingsKey));
-    settings.remove(QLatin1String(kLegacyDispatchSpinPowerSettingsKey));
+    settings.remove(QLatin1String(kLegacyMotorSpoolSettingsKey));
 }
 
 void PreFlightMotorSpoolControllerTest::cleanup()
 {
     QSettings settings;
     settings.remove(QLatin1String(kSpinPowerSettingsKey));
-    settings.remove(QLatin1String(kLegacyDispatchSpinPowerSettingsKey));
+    settings.remove(QLatin1String(kLegacyMotorSpoolSettingsKey));
 
     UnitTest::cleanup();
 }
