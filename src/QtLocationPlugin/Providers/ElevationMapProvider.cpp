@@ -13,6 +13,7 @@
  ****************************************************************************/
 
 #include "ElevationMapProvider.h"
+#include "TerrainTileArduPilotSRTM.h"
 #include "TerrainTileCopernicus.h"
 
 #include <QtCore/QDir>
@@ -64,4 +65,59 @@ QGCTileSet CopernicusElevationProvider::getTileCount(int zoom, double topleftLon
 QByteArray CopernicusElevationProvider::serialize(const QByteArray &image) const
 {
     return TerrainTileCopernicus::serializeFromData(image);
+}
+
+int ArduPilotSRTMElevationProvider::long2tileX(double lon, int z) const
+{
+    Q_UNUSED(z)
+    return static_cast<int>(floor(lon + 180.0));
+}
+
+int ArduPilotSRTMElevationProvider::lat2tileY(double lat, int z) const
+{
+    Q_UNUSED(z)
+    return static_cast<int>(floor(lat + 90.0));
+}
+
+QString ArduPilotSRTMElevationProvider::_tileFileName(int x, int y) const
+{
+    const int swLon = x - 180;
+    const int swLat = y - 90;
+
+    return QStringLiteral("%1%2%3%4.hgt.zip")
+        .arg(swLat >= 0 ? QStringLiteral("N") : QStringLiteral("S"))
+        .arg(qAbs(swLat), 2, 10, QLatin1Char('0'))
+        .arg(swLon >= 0 ? QStringLiteral("E") : QStringLiteral("W"))
+        .arg(qAbs(swLon), 3, 10, QLatin1Char('0'));
+}
+
+QString ArduPilotSRTMElevationProvider::_getURL(int x, int y, int zoom) const
+{
+    Q_UNUSED(zoom)
+    return QStringLiteral("%1/%2").arg(QString::fromLatin1(kProviderURL), _tileFileName(x, y));
+}
+
+QGCTileSet ArduPilotSRTMElevationProvider::getTileCount(int zoom, double topleftLon,
+                                                        double topleftLat, double bottomRightLon,
+                                                        double bottomRightLat) const
+{
+    QGCTileSet set;
+    set.tileX0 = long2tileX(topleftLon, zoom);
+    set.tileY0 = lat2tileY(bottomRightLat, zoom);
+    set.tileX1 = long2tileX(bottomRightLon, zoom);
+    set.tileY1 = lat2tileY(topleftLat, zoom);
+
+    set.tileCount = (static_cast<quint64>(set.tileX1) -
+                     static_cast<quint64>(set.tileX0) + 1) *
+                    (static_cast<quint64>(set.tileY1) -
+                     static_cast<quint64>(set.tileY0) + 1);
+
+    set.tileSize = getAverageSize() * set.tileCount;
+
+    return set;
+}
+
+QByteArray ArduPilotSRTMElevationProvider::serialize(const QByteArray &image) const
+{
+    return TerrainTileArduPilotSRTM::serializeFromData(image);
 }

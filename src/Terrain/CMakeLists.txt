@@ -2,6 +2,8 @@ target_sources(${CMAKE_PROJECT_NAME}
     PRIVATE
         Providers/TerrainQueryCopernicus.cc
         Providers/TerrainQueryCopernicus.h
+        Providers/TerrainTileArduPilotSRTM.cc
+        Providers/TerrainTileArduPilotSRTM.h
         Providers/TerrainTileCopernicus.cc
         Providers/TerrainTileCopernicus.h
         TerrainQuery.cc
