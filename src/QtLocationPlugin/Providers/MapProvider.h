@@ -11,8 +11,10 @@
 
 #include <QtLocation/private/qgeomaptype_p.h>
 #include <QtCore/QByteArray>
+#include <QtCore/QList>
 #include <QtCore/QString>
 #include <QtCore/QLoggingCategory>
+#include <QtCore/QUrl>
 
 #include "QGCTileSet.h"
 
@@ -46,6 +48,7 @@ public:
     virtual ~MapProvider();
 
     QUrl getTileURL(int x, int y, int zoom) const;
+    virtual QList<QUrl> getTileURLs(int x, int y, int zoom) const;
 
     QString getImageFormat(QByteArrayView image) const;
 

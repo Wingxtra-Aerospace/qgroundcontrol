@@ -45,6 +45,21 @@ QGeoTiledMapReplyQGC::QGeoTiledMapReplyQGC(QNetworkAccessManager *networkManager
         setCached(false);
     }, Qt::AutoConnection);
 
+    const SharedMapProvider mapProvider = UrlFactory::getMapProviderFromQtMapId(spec.mapId());
+    if (mapProvider) {
+        const QList<QUrl> candidateUrls = mapProvider->getTileURLs(spec.x(), spec.y(), spec.zoom());
+        _requestSequence.reserve(candidateUrls.size());
+        for (const QUrl &url : candidateUrls) {
+            QNetworkRequest candidateRequest(_request);
+            candidateRequest.setUrl(url);
+            _requestSequence.append(candidateRequest);
+        }
+        if (!_requestSequence.isEmpty()) {
+            _request = _requestSequence.first();
+            _requestSequenceIndex = 1;
+        }
+    }
+
     QGCFetchTileTask* const task = QGeoFileTileCacheQGC::createFetchTileTask(UrlFactory::getProviderTypeFromQtMapId(spec.mapId()), spec.x(), spec.y(), spec.zoom());
     (void) connect(task, &QGCFetchTileTask::tileFetched, this, &QGeoTiledMapReplyQGC::_cacheReply);
     (void) connect(task, &QGCMapTask::error, this, &QGeoTiledMapReplyQGC::_cacheError);
@@ -75,6 +90,26 @@ void QGeoTiledMapReplyQGC::_initDataFromResources()
     }
 }
 
+bool QGeoTiledMapReplyQGC::_issueNextRequest()
+{
+    if (_requestSequenceIndex >= _requestSequence.size()) {
+        return false;
+    }
+
+    _request = _requestSequence[_requestSequenceIndex++];
+    _request.setOriginatingObject(this);
+
+    QNetworkReply* const reply = _networkManager->get(_request);
+    reply->setParent(this);
+    QGCFileDownload::setIgnoreSSLErrorsIfNeeded(*reply);
+
+    (void) connect(reply, &QNetworkReply::finished, this, &QGeoTiledMapReplyQGC::_networkReplyFinished);
+    (void) connect(reply, &QNetworkReply::errorOccurred, this, &QGeoTiledMapReplyQGC::_networkReplyError);
+    (void) connect(reply, &QNetworkReply::sslErrors, this, &QGeoTiledMapReplyQGC::_networkReplySslErrors);
+    (void) connect(this, &QGeoTiledMapReplyQGC::aborted, reply, &QNetworkReply::abort);
+    return true;
+}
+
 void QGeoTiledMapReplyQGC::_networkReplyFinished()
 {
     QNetworkReply* const reply = qobject_cast<QNetworkReply*>(sender());
@@ -85,22 +120,35 @@ void QGeoTiledMapReplyQGC::_networkReplyFinished()
     reply->deleteLater();
 
     if (reply->error() != QNetworkReply::NoError) {
+        if (_issueNextRequest()) {
+            return;
+        }
+        setError(QGeoTiledMapReply::CommunicationError, reply->errorString());
         return;
     }
 
     if (!reply->isOpen()) {
+        if (_issueNextRequest()) {
+            return;
+        }
         setError(QGeoTiledMapReply::ParseError, tr("Empty Reply"));
         return;
     }
 
     const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     if ((statusCode < HTTP_Response::SUCCESS_OK) || (statusCode >= HTTP_Response::REDIRECTION_MULTIPLE_CHOICES)) {
+        if (_issueNextRequest()) {
+            return;
+        }
         setError(QGeoTiledMapReply::CommunicationError, reply->attribute(QNetworkRequest::HttpReasonPhraseAttribute).toString());
         return;
     }
 
     QByteArray image = reply->readAll();
     if (image.isEmpty()) {
+        if (_issueNextRequest()) {
+            return;
+        }
         setError(QGeoTiledMapReply::ParseError, tr("Image is Empty"));
         return;
     }
@@ -109,6 +157,9 @@ void QGeoTiledMapReplyQGC::_networkReplyFinished()
     Q_CHECK_PTR(mapProvider);
 
     if (mapProvider->isBingProvider() && (image == _bingNoTileImage)) {
+        if (_issueNextRequest()) {
+            return;
+        }
         setError(QGeoTiledMapReply::CommunicationError, tr("Bing Tile Above Zoom Level"));
         return;
     }
@@ -117,6 +168,9 @@ void QGeoTiledMapReplyQGC::_networkReplyFinished()
         const SharedElevationProvider elevationProvider = std::dynamic_pointer_cast<const ElevationProvider>(mapProvider);
         image = elevationProvider->serialize(image);
         if (image.isEmpty()) {
+            if (_issueNextRequest()) {
+                return;
+            }
             setError(QGeoTiledMapReply::ParseError, tr("Failed to Serialize Terrain Tile"));
             return;
         }
@@ -139,11 +193,7 @@ void QGeoTiledMapReplyQGC::_networkReplyError(QNetworkReply::NetworkError error)
 {
     if (error != QNetworkReply::OperationCanceledError) {
         const QNetworkReply* const reply = qobject_cast<const QNetworkReply*>(sender());
-        if (!reply) {
-            setError(QGeoTiledMapReply::CommunicationError, tr("Invalid Reply"));
-        } else {
-            setError(QGeoTiledMapReply::CommunicationError, reply->errorString());
-        }
+        qCWarning(QGeoTiledMapReplyQGCLog) << "Tile request error" << error << (reply ? reply->url() : QUrl()) << (reply ? reply->errorString() : QStringLiteral("Invalid Reply"));
     } else {
         setFinished(true);
     }
@@ -188,16 +238,9 @@ void QGeoTiledMapReplyQGC::_cacheError(QGCMapTask::TaskType type, QStringView er
         return;
     }
 
-    _request.setOriginatingObject(this);
-
-    QNetworkReply* const reply = _networkManager->get(_request);
-    reply->setParent(this);
-    QGCFileDownload::setIgnoreSSLErrorsIfNeeded(*reply);
-
-    (void) connect(reply, &QNetworkReply::finished, this, &QGeoTiledMapReplyQGC::_networkReplyFinished);
-    (void) connect(reply, &QNetworkReply::errorOccurred, this, &QGeoTiledMapReplyQGC::_networkReplyError);
-    (void) connect(reply, &QNetworkReply::sslErrors, this, &QGeoTiledMapReplyQGC::_networkReplySslErrors);
-    (void) connect(this, &QGeoTiledMapReplyQGC::aborted, reply, &QNetworkReply::abort);
+    if (!_issueNextRequest()) {
+        setError(QGeoTiledMapReply::CommunicationError, tr("Invalid Tile Request"));
+    }
 }
 
 void QGeoTiledMapReplyQGC::abort()

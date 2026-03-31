@@ -10,6 +10,7 @@
 #pragma once
 
 #include <QtCore/QLoggingCategory>
+#include <QtCore/QList>
 #include <QtLocation/private/qgeotiledmapreply_p.h>
 #include <QtNetwork/QNetworkReply>
 #include <QtNetwork/QNetworkRequest>
@@ -40,9 +41,12 @@ private slots:
 
 private:
     static void _initDataFromResources();
+    bool _issueNextRequest();
 
     QNetworkAccessManager *_networkManager = nullptr;
     QNetworkRequest _request;
+    QList<QNetworkRequest> _requestSequence;
+    int _requestSequenceIndex = 0;
 
     static QByteArray _bingNoTileImage;
     static QByteArray _badTile;

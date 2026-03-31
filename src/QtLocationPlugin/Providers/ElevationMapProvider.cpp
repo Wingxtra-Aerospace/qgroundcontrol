@@ -91,10 +91,45 @@ QString ArduPilotSRTMElevationProvider::_tileFileName(int x, int y) const
         .arg(qAbs(swLon), 3, 10, QLatin1Char('0'));
 }
 
+QList<QUrl> ArduPilotSRTMElevationProvider::_srtm3TileURLs(const QString &tileFileName) const
+{
+    static const QStringList srtm3Regions = {
+        QStringLiteral("Africa"),
+        QStringLiteral("Antarctic"),
+        QStringLiteral("Arctic"),
+        QStringLiteral("Australia"),
+        QStringLiteral("Eurasia"),
+        QStringLiteral("Islands"),
+        QStringLiteral("Misc"),
+        QStringLiteral("North_America"),
+        QStringLiteral("South_America"),
+    };
+
+    QList<QUrl> urls;
+    urls.reserve(srtm3Regions.size());
+    for (const QString &region : srtm3Regions) {
+        urls.append(QUrl(QStringLiteral("https://terrain.ardupilot.org/SRTM3/%1/%2").arg(region, tileFileName)));
+    }
+
+    return urls;
+}
+
 QString ArduPilotSRTMElevationProvider::_getURL(int x, int y, int zoom) const
 {
     Q_UNUSED(zoom)
     return QStringLiteral("%1/%2").arg(QString::fromLatin1(kProviderURL), _tileFileName(x, y));
+}
+
+QList<QUrl> ArduPilotSRTMElevationProvider::getTileURLs(int x, int y, int zoom) const
+{
+    Q_UNUSED(zoom)
+    const QString tileFileName = _tileFileName(x, y);
+
+    QList<QUrl> urls;
+    urls.reserve(10);
+    urls.append(QUrl(QStringLiteral("%1/%2").arg(QString::fromLatin1(kProviderURL), tileFileName)));
+    urls.append(_srtm3TileURLs(tileFileName));
+    return urls;
 }
 
 QGCTileSet ArduPilotSRTMElevationProvider::getTileCount(int zoom, double topleftLon,

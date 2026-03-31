@@ -44,6 +44,11 @@ QUrl MapProvider::getTileURL(int x, int y, int zoom) const
     return QUrl(_getURL(x, y, zoom));
 }
 
+QList<QUrl> MapProvider::getTileURLs(int x, int y, int zoom) const
+{
+    return { getTileURL(x, y, zoom) };
+}
+
 QString MapProvider::getImageFormat(QByteArrayView image) const
 {
     if (image.size() < 3) {

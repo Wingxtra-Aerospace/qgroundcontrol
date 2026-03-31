@@ -74,6 +74,7 @@ public:
 
     int long2tileX(double lon, int z) const final;
     int lat2tileY(double lat, int z) const final;
+    QList<QUrl> getTileURLs(int x, int y, int zoom) const final;
 
     QGCTileSet getTileCount(int zoom, double topleftLon,
                             double topleftLat, double bottomRightLon,
@@ -89,4 +90,5 @@ public:
 private:
     QString _getURL(int x, int y, int zoom) const final;
     QString _tileFileName(int x, int y) const;
+    QList<QUrl> _srtm3TileURLs(const QString &tileFileName) const;
 };
