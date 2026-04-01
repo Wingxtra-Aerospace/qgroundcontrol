@@ -304,14 +304,24 @@ void _setCodecPriorities(GStreamer::VideoDecoderOptions option)
     // TODO: ForceVideoDecoderCustom in VideoSettings with textbox in QML
 
     static constexpr uint16_t PrioritizedRank = GST_RANK_PRIMARY + 1;
+    static constexpr uint16_t DeprioritizedRank = GST_RANK_MARGINAL;
 
     switch (option) {
     case GStreamer::ForceVideoDecoderDefault:
         break;
     case GStreamer::ForceVideoDecoderSoftware:
         for (const char *name : {"avdec_h264", "avdec_h265", "avdec_mjpeg", "avdec_mpeg2video", "avdec_mpeg4", "avdec_vp8", "avdec_vp9",
-                                 "dav1ddec", "vp8dec", "vp9dec"}) {
+                                 "openh264dec", "dav1ddec", "vp8dec", "vp9dec"}) {
             changeRank(name, PrioritizedRank);
+        }
+        for (const char *name : {"d3d11av1dec", "d3d11h264dec", "d3d11h265dec", "d3d11mpeg2dec", "d3d11vp8dec", "d3d11vp9dec",
+                                 "d3d12av1dec", "d3d12h264dec", "d3d12h265dec", "d3d12mpeg2dec", "d3d12vp8dec", "d3d12vp9dec",
+                                 "dxvaav1decoder", "dxvah264decoder", "dxvah265decoder", "dxvampeg2decoder", "dxvavp8decoder", "dxvavp9decoder",
+                                 "nvav1dec", "nvh264dec", "nvh265dec", "nvjpegdec", "nvmpeg2videodec", "nvmpeg4videodec", "nvmpegvideodec", "nvvp8dec", "nvvp9dec",
+                                 "qsvh264dec", "qsvh265dec", "qsvjpegdec", "qsvvp9dec", "msdkav1dec", "msdkh264dec", "msdkh265dec", "msdkmjpegdec", "msdkmpeg2dec", "msdkvc1dec", "msdkvp8dec", "msdkvp9dec",
+                                 "vaav1dec", "vah264dec", "vah265dec", "vajpegdec", "vampeg2dec", "vavp8dec", "vavp9dec",
+                                 "vulkanh264dec", "vulkanh265dec"}) {
+            changeRank(name, DeprioritizedRank);
         }
         break;
     case GStreamer::ForceVideoDecoderVAAPI:

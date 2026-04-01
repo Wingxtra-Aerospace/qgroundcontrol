@@ -28,6 +28,7 @@ MapQuickItem {
     property double heading:        vehicle ? vehicle.heading.value : Number.NaN    ///< Vehicle heading, NAN for none
     property real   size:           ScreenTools.defaultFontPixelHeight * 3          /// Default size for icon, most usage overrides this
     property bool   alert:          false                                           /// Collision alert
+    property bool   showTelemetryOverlay: false
 
     anchorPoint.x:  vehicleItem.width  / 2
     anchorPoint.y:  vehicleItem.height / 2
@@ -96,6 +97,76 @@ MapQuickItem {
             return Qt.rgba(0, 0, 0, 0.75)
         }
         return palette[_vehicleIconPaletteIndexForId(vehicleId, palette)]
+    }
+
+    function _formatTelemetryMeters(value) {
+        const numericValue = Number(value)
+        if (!isFinite(numericValue)) {
+            return "--"
+        }
+
+        return numericValue.toFixed(1) + " m"
+    }
+
+    function _telemetryVehicleIdPrefix() {
+        if (!vehicle || vehicle.id === undefined || vehicle.id === null) {
+            return ""
+        }
+
+        return "#" + String(vehicle.id) + " "
+    }
+
+    function _telemetryHomeAmslMeters() {
+        if (vehicle && vehicle.homePosition && vehicle.homePosition.isValid && isFinite(Number(vehicle.homePosition.altitude))) {
+            return Number(vehicle.homePosition.altitude)
+        }
+
+        return Number.NaN
+    }
+
+    function _telemetryAglMeters() {
+        if (vehicle && vehicle.altitudeAboveTerr && isFinite(Number(vehicle.altitudeAboveTerr.rawValue))) {
+            return Number(vehicle.altitudeAboveTerr.rawValue)
+        }
+
+        if (vehicle && vehicle.altitudeRelative && isFinite(Number(vehicle.altitudeRelative.rawValue))) {
+            return Number(vehicle.altitudeRelative.rawValue)
+        }
+
+        return Number.NaN
+    }
+
+    function _telemetryTerrainAmslMeters() {
+        const aglMeters = _telemetryAglMeters()
+        const altitudeAmslMeters = (vehicle && vehicle.altitudeAMSL && isFinite(Number(vehicle.altitudeAMSL.rawValue)))
+                ? Number(vehicle.altitudeAMSL.rawValue)
+                : Number.NaN
+
+        if (isFinite(altitudeAmslMeters) && isFinite(aglMeters)) {
+            return altitudeAmslMeters - aglMeters
+        }
+
+        const homeAmslMeters = _telemetryHomeAmslMeters()
+        const altitudeRelativeMeters = (vehicle && vehicle.altitudeRelative && isFinite(Number(vehicle.altitudeRelative.rawValue)))
+                ? Number(vehicle.altitudeRelative.rawValue)
+                : Number.NaN
+        if (isFinite(homeAmslMeters) && isFinite(altitudeRelativeMeters) && isFinite(aglMeters)) {
+            return (homeAmslMeters + altitudeRelativeMeters) - aglMeters
+        }
+
+        return Number.NaN
+    }
+
+    function _vehicleTelemetryText() {
+        if (!showTelemetryOverlay || _adsbVehicle || !vehicle) {
+            return ""
+        }
+
+        return _telemetryVehicleIdPrefix() +
+                "AGL " + _formatTelemetryMeters(_telemetryAglMeters()) +
+                " | TERRAIN AMSL " + _formatTelemetryMeters(_telemetryTerrainAmslMeters()) +
+                "\n" +
+                "HOME AMSL " + _formatTelemetryMeters(_telemetryHomeAmslMeters())
     }
 
     sourceItem: Item {
@@ -251,8 +322,19 @@ MapQuickItem {
                                                   (_adsbVehicle ?
                                                        QGroundControl.unitsConversion.metersToAppSettingsVerticalDistanceUnits(altitude).toFixed(0) + " " + QGroundControl.unitsConversion.appSettingsHorizontalDistanceUnitsString + "\n" + callsign :
                                                        (_multiVehicle ? qsTr("Vehicle %1").arg(vehicle.id) : "")) :
-                                                  ""
+                                                   ""
 
+        }
+
+        QGCMapLabel {
+            id:                         telemetryOverlayLabel
+            anchors.top:                vehicleLabel.visible ? vehicleLabel.bottom : parent.bottom
+            anchors.topMargin:          ScreenTools.defaultFontPixelHeight * 0.2
+            anchors.horizontalCenter:   parent.horizontalCenter
+            map:                        _map
+            text:                       _vehicleTelemetryText()
+            font.pointSize:             ScreenTools.smallFontPointSize * 0.95
+            visible:                    showTelemetryOverlay && !_adsbVehicle && text.length > 0
         }
     }
 }

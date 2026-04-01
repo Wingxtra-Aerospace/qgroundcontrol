@@ -29,10 +29,12 @@
 
 #include <QtCore/qapplicationstatic.h>
 #include <QtCore/QDir>
+#include <QtCore/QUrl>
 #include <QtQml/QQmlEngine>
 #include <QtQuick/QQuickItem>
 #include <QtQuick/QQuickWindow>
 #include <QtCore/QTimer>
+#include <QtNetwork/QHostAddress>
 
 QGC_LOGGING_CATEGORY(VideoManagerLog, "qgc.videomanager.videomanager")
 
@@ -41,6 +43,44 @@ static constexpr const char *kFileExtension[VideoReceiver::FILE_FORMAT_MAX + 1] 
     "mov",
     "mp4"
 };
+
+namespace {
+
+bool isLikelyTailscaleHost(const QString &host)
+{
+    if (host.endsWith(QStringLiteral(".ts.net"), Qt::CaseInsensitive)) {
+        return true;
+    }
+
+    QHostAddress address;
+    if (!address.setAddress(host)) {
+        return false;
+    }
+
+    const quint32 ipv4Address = address.toIPv4Address();
+    if (ipv4Address != 0) {
+        return (ipv4Address & 0xFFC00000u) == 0x64400000u; // 100.64.0.0/10
+    }
+
+    return host.startsWith(QStringLiteral("fd7a:115c:a1e0:"), Qt::CaseInsensitive);
+}
+
+bool shouldPreferManualRtspOverride(const QString &manualUri, const QString &autoUri)
+{
+    if (manualUri.isEmpty() || autoUri.isEmpty()) {
+        return false;
+    }
+
+    const QUrl manualUrl(manualUri);
+    const QUrl autoUrl(autoUri);
+    if (!manualUrl.isValid() || !autoUrl.isValid()) {
+        return false;
+    }
+
+    return isLikelyTailscaleHost(manualUrl.host()) && (manualUrl != autoUrl);
+}
+
+} // namespace
 
 Q_APPLICATION_STATIC(VideoManager, _videoManagerInstance);
 
@@ -426,6 +466,13 @@ bool VideoManager::_updateAutoStream(VideoReceiver *receiver)
     const QGCVideoStreamInfo *pInfo = receiver->videoStreamInfo();
     if (!pInfo) {
         return false;
+    }
+
+    const QString manualRtspUrl = _videoSettings->rtspUrl()->rawValue().toString();
+    if ((pInfo->type() == VIDEO_STREAM_TYPE_RTSP) && shouldPreferManualRtspOverride(manualRtspUrl, pInfo->uri())) {
+        qCDebug(VideoManagerLog) << "Keeping manual Tailscale RTSP override instead of auto-configured camera URI"
+                                 << manualRtspUrl << "auto" << pInfo->uri();
+        return _updateVideoUri(receiver, manualRtspUrl);
     }
 
     qCDebug(VideoManagerLog) << QString("Configure stream (%1):").arg(receiver->name()) << pInfo->uri();

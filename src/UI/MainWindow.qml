@@ -74,6 +74,7 @@ ApplicationWindow {
     readonly property int       _planEntryStandard:         0
     readonly property int       _planEntryDispatch:         1
     property bool               _showFlyView:               true
+    property var                _dispatchStopConfirmController: null
     property bool               _accessibilityModeEnabled:  _uiPreferences.accessibilityModeEnabled
     property bool               _reducedMotionEnabled:      _uiPreferences.reducedMotionEnabled
     property var                _activeVehicle:             QGroundControl.multiVehicleManager.activeVehicle

@@ -22,12 +22,34 @@
 #include "QGCLoggingCategory.h"
 
 #include <QtCore/QDateTime>
+#include <QtNetwork/QHostAddress>
 #include <QtCore/QUrl>
 #include <QtQuick/QQuickItem>
 
 #include <gst/gst.h>
+#include <gst/rtsp/gstrtsptransport.h>
 
 QGC_LOGGING_CATEGORY(GstVideoReceiverLog, "qgc.videomanager.videoreceiver.gstreamer.gstvideoreceiver")
+
+static bool isLikelyTailscaleHost(const QString& host)
+{
+    if (host.endsWith(QStringLiteral(".ts.net"), Qt::CaseInsensitive)) {
+        return true;
+    }
+
+    QHostAddress address;
+    if (!address.setAddress(host)) {
+        return false;
+    }
+
+    const quint32 ipv4Address = address.toIPv4Address();
+    if (ipv4Address != 0) {
+        return (ipv4Address & 0xFFC00000u) == 0x64400000u; // 100.64.0.0/10
+    }
+
+    const QString normalizedHost = host.toLower();
+    return normalizedHost.startsWith(QStringLiteral("fd7a:115c:a1e0:"));
+}
 
 GstVideoReceiver::GstVideoReceiver(QObject *parent)
     : VideoReceiver(parent)
@@ -659,10 +681,18 @@ GstElement *GstVideoReceiver::_makeSource(const QString &input)
                 break;
             }
 
+            const bool tailscaleTransport = isLikelyTailscaleHost(sourceUrl.host());
             g_object_set(source,
                          "location", input.toUtf8().constData(),
-                         "latency", 25,
+                         "latency", tailscaleTransport ? 80 : 25,
                          nullptr);
+
+            if (tailscaleTransport) {
+                qCDebug(GstVideoReceiverLog) << "Using RTSP-over-TCP transport for Tailscale host" << sourceUrl.host();
+                g_object_set(source,
+                             "protocols", GST_RTSP_LOWER_TRANS_TCP,
+                             nullptr);
+            }
         } else if (isTcpMPEGTS) {
             source = gst_element_factory_make("tcpclientsrc", "source");
             if (!source) {

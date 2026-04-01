@@ -60,6 +60,7 @@ Item {
     property bool   _syncingSharedViewControlState: false
     property string _sharedViewPanMode:     "free"
     property bool   _sharedDeclutterEnabled:false
+    property bool   _sharedTelemetryOverlayEnabled: false
 
     property bool utmspActTrigger
 
@@ -125,6 +126,15 @@ Item {
         _sharedDeclutterEnabled = targetEnabled
     }
 
+    function _setSharedTelemetryOverlayEnabled(enabled) {
+        const targetEnabled = (enabled === true)
+        if (_sharedTelemetryOverlayEnabled === targetEnabled) {
+            return
+        }
+
+        _sharedTelemetryOverlayEnabled = targetEnabled
+    }
+
     function _syncSharedViewControlStateFromControl(control) {
         if (!control || _syncingSharedViewControlState) {
             return
@@ -135,6 +145,9 @@ Item {
         }
         if (control.declutterEnabled !== undefined) {
             _setSharedDeclutterEnabled(control.declutterEnabled === true)
+        }
+        if (control.vehicleTelemetryOverlayEnabled !== undefined) {
+            _setSharedTelemetryOverlayEnabled(control.vehicleTelemetryOverlayEnabled === true)
         }
     }
 
@@ -148,6 +161,8 @@ Item {
         _setPanModeOnControl(mapControl3D, _sharedViewPanMode)
         _setDeclutterOnControl(mapControl, _sharedDeclutterEnabled)
         _setDeclutterOnControl(mapControl3D, _sharedDeclutterEnabled)
+        _setTelemetryOverlayOnControl(mapControl, _sharedTelemetryOverlayEnabled)
+        _setTelemetryOverlayOnControl(mapControl3D, _sharedTelemetryOverlayEnabled)
         _syncingSharedViewControlState = false
     }
 
@@ -176,6 +191,27 @@ Item {
         _setSharedDeclutterEnabled(!_sharedDeclutterEnabled)
     }
 
+    function _setTelemetryOverlayOnControl(control, enabled) {
+        if (!control) {
+            return
+        }
+
+        const currentEnabled = (control.vehicleTelemetryOverlayEnabled === true)
+        if (currentEnabled === enabled) {
+            return
+        }
+
+        if (typeof control.toggleVehicleTelemetryOverlay === "function") {
+            control.toggleVehicleTelemetryOverlay()
+        } else if (typeof control.setVehicleTelemetryOverlayEnabled === "function") {
+            control.setVehicleTelemetryOverlayEnabled(enabled)
+        }
+    }
+
+    function _toggleTelemetryOverlayAcrossViews() {
+        _setSharedTelemetryOverlayEnabled(!_sharedTelemetryOverlayEnabled)
+    }
+
     onVisibleChanged: {
         if (!visible) {
             dismissViewControlsPopup()
@@ -187,6 +223,10 @@ Item {
     }
 
     on_SharedDeclutterEnabledChanged: {
+        _applySharedViewControlStateToAllViews()
+    }
+
+    on_SharedTelemetryOverlayEnabledChanged: {
         _applySharedViewControlStateToAllViews()
     }
 
@@ -224,6 +264,12 @@ Item {
                 _setSharedDeclutterEnabled(mapControl.declutterEnabled === true)
             }
         }
+
+        function onVehicleTelemetryOverlayEnabledChanged() {
+            if (!_syncingSharedViewControlState) {
+                _setSharedTelemetryOverlayEnabled(mapControl.vehicleTelemetryOverlayEnabled === true)
+            }
+        }
     }
 
     Connections {
@@ -239,6 +285,12 @@ Item {
         function onDeclutterEnabledChanged() {
             if (!_syncingSharedViewControlState) {
                 _setSharedDeclutterEnabled(mapControl3D.declutterEnabled === true)
+            }
+        }
+
+        function onVehicleTelemetryOverlayEnabledChanged() {
+            if (!_syncingSharedViewControlState) {
+                _setSharedTelemetryOverlayEnabled(mapControl3D.vehicleTelemetryOverlayEnabled === true)
             }
         }
     }
@@ -467,16 +519,13 @@ Item {
 
             QGCButton {
                 Layout.fillWidth:   true
-                visible:            isViewer3DOpen &&
-                                    mapControl3D &&
-                                    (typeof mapControl3D.toggleVehicleTelemetryOverlay === "function")
-                text:               (mapControl3D && mapControl3D.vehicleTelemetryOverlayEnabled)
+                visible:            (mapControl && ((typeof mapControl.toggleVehicleTelemetryOverlay === "function") || (typeof mapControl.setVehicleTelemetryOverlayEnabled === "function"))) ||
+                                    (mapControl3D && ((typeof mapControl3D.toggleVehicleTelemetryOverlay === "function") || (typeof mapControl3D.setVehicleTelemetryOverlayEnabled === "function")))
+                text:               _sharedTelemetryOverlayEnabled
                                     ? qsTr("Telemetry Overlay On")
                                     : qsTr("Telemetry Overlay Off")
                 onClicked: {
-                    if (mapControl3D && (typeof mapControl3D.toggleVehicleTelemetryOverlay === "function")) {
-                        mapControl3D.toggleVehicleTelemetryOverlay()
-                    }
+                    _toggleTelemetryOverlayAcrossViews()
                     dismissViewControlsPopup()
                 }
             }
@@ -511,6 +560,10 @@ Item {
         missionController:      _missionController
         geoFenceController:     _geoFenceController
         rallyPointController:   _rallyPointController
+    }
+
+    DispatchStopConfirmDialog {
+        missionController: _missionController
     }
 
     GuidedActionConfirm {

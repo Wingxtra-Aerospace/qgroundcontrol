@@ -14,6 +14,8 @@
 #include "QGCMapEngine.h"
 #include "QGCMapUrlEngine.h"
 #include "QGeoFileTileCacheQGC.h"
+#include "SettingsManager.h"
+#include "FlightMapSettings.h"
 
 #include <DeviceInfo.h>
 #include <QGCFileDownload.h>
@@ -28,6 +30,36 @@ QGC_LOGGING_CATEGORY(QGeoTiledMapReplyQGCLog, "qgc.qtlocationplugin.qgeomapreply
 
 QByteArray QGeoTiledMapReplyQGC::_bingNoTileImage;
 QByteArray QGeoTiledMapReplyQGC::_badTile;
+
+namespace {
+
+SharedMapProvider providerFromCurrentMapSettings()
+{
+    FlightMapSettings *const flightMapSettings = SettingsManager::instance()->flightMapSettings();
+    if (!flightMapSettings) {
+        return nullptr;
+    }
+
+    const QString providerName = flightMapSettings->mapProvider()->rawValue().toString().trimmed();
+    const QString mapType = flightMapSettings->mapType()->rawValue().toString().trimmed();
+    if (providerName.isEmpty() || mapType.isEmpty()) {
+        return nullptr;
+    }
+
+    return UrlFactory::getMapProviderFromProviderType(QStringLiteral("%1 %2").arg(providerName, mapType));
+}
+
+SharedMapProvider resolveProvider(int mapId)
+{
+    SharedMapProvider provider = UrlFactory::getMapProviderFromQtMapId(mapId);
+    if (provider) {
+        return provider;
+    }
+
+    return providerFromCurrentMapSettings();
+}
+
+} // namespace
 
 QGeoTiledMapReplyQGC::QGeoTiledMapReplyQGC(QNetworkAccessManager *networkManager, const QNetworkRequest &request, const QGeoTileSpec &spec, QObject *parent)
     : QGeoTiledMapReply(spec, parent)
@@ -45,7 +77,7 @@ QGeoTiledMapReplyQGC::QGeoTiledMapReplyQGC(QNetworkAccessManager *networkManager
         setCached(false);
     }, Qt::AutoConnection);
 
-    const SharedMapProvider mapProvider = UrlFactory::getMapProviderFromQtMapId(spec.mapId());
+    const SharedMapProvider mapProvider = resolveProvider(spec.mapId());
     if (mapProvider) {
         const QList<QUrl> candidateUrls = mapProvider->getTileURLs(spec.x(), spec.y(), spec.zoom());
         _requestSequence.reserve(candidateUrls.size());
@@ -56,11 +88,12 @@ QGeoTiledMapReplyQGC::QGeoTiledMapReplyQGC(QNetworkAccessManager *networkManager
         }
         if (!_requestSequence.isEmpty()) {
             _request = _requestSequence.first();
-            _requestSequenceIndex = 1;
+            _requestSequenceIndex = 0;
         }
     }
 
-    QGCFetchTileTask* const task = QGeoFileTileCacheQGC::createFetchTileTask(UrlFactory::getProviderTypeFromQtMapId(spec.mapId()), spec.x(), spec.y(), spec.zoom());
+    const QString providerType = mapProvider ? mapProvider->getMapName() : UrlFactory::getProviderTypeFromQtMapId(spec.mapId());
+    QGCFetchTileTask* const task = QGeoFileTileCacheQGC::createFetchTileTask(providerType, spec.x(), spec.y(), spec.zoom());
     (void) connect(task, &QGCFetchTileTask::tileFetched, this, &QGeoTiledMapReplyQGC::_cacheReply);
     (void) connect(task, &QGCMapTask::error, this, &QGeoTiledMapReplyQGC::_cacheError);
     getQGCMapEngine()->addTask(task);
@@ -153,7 +186,7 @@ void QGeoTiledMapReplyQGC::_networkReplyFinished()
         return;
     }
 
-    const SharedMapProvider mapProvider = UrlFactory::getMapProviderFromQtMapId(tileSpec().mapId());
+    const SharedMapProvider mapProvider = resolveProvider(tileSpec().mapId());
     Q_CHECK_PTR(mapProvider);
 
     if (mapProvider->isBingProvider() && (image == _bingNoTileImage)) {

@@ -1,5 +1,5 @@
 {
-    "Keys": ["qgc-maps"],
+    "Keys": ["qgc-maps", "QGroundControl"],
     "Provider": "QGroundControl",
     "Version": 101,
     "Experimental": false,

@@ -158,7 +158,8 @@ Item {
     property bool showTakeoff:              _guidedActionsEnabled && _activeVehicle.takeoffVehicleSupported && !_vehicleFlying && _canTakeoff
     property bool showLand:                 _guidedActionsEnabled && _activeVehicle.guidedModeSupported && _vehicleArmed && !_activeVehicle.fixedWing && !_vehicleInLandMode
     property bool showStartMission:         _guidedActionsEnabled && _missionAvailable && !_missionActive && !_vehicleFlying && _canStartMission
-    property bool showContinueMission:      _guidedActionsEnabled && _missionAvailable && !_missionActive && _vehicleArmed && _vehicleFlying && (_currentMissionIndex < _missionItemCount - 1)
+    property bool showContinueMission:      _guidedActionsEnabled && _missionAvailable && !_missionActive && _vehicleArmed && _vehicleFlying && (_currentMissionIndex < _missionItemCount - 1) &&
+                                            !(mainWindow._dispatchStopConfirmController && mainWindow._dispatchStopConfirmController.suppressContinueMissionPrompt)
     property bool showPause:                _guidedActionsEnabled && _vehicleArmed && _activeVehicle.pauseVehicleSupported && _vehicleFlying && !_vehiclePaused && !_fixedWingOnApproach
     property bool showChangeAlt:            _guidedActionsEnabled && _vehicleFlying && _activeVehicle.guidedModeSupported && _vehicleArmed && !_missionActive
     property bool showChangeLoiterRadius:   _guidedActionsEnabled && _vehicleFlying && _activeVehicle.guidedModeSupported && _vehicleArmed && !_missionActive && _vehicleInFwdFlight && fwdFlightGotoMapCircle.visible
@@ -637,6 +638,10 @@ Item {
             confirmDialog.hideTrigger = Qt.binding(function() { return !showPreciseGotoLocation })
             break;
         case actionDispatch:
+            if (mainWindow._dispatchStopConfirmController &&
+                    mainWindow._dispatchStopConfirmController.reopenPendingConfirmation()) {
+                return
+            }
             mainWindow.showPlanView(mainWindow._planEntryDispatch)
             return
         case actionSetWaypoint:

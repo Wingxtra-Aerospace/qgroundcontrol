@@ -12,6 +12,8 @@
 #include "QGeoMapReplyQGC.h"
 #include "QGCMapUrlEngine.h"
 #include "MapProvider.h"
+#include "SettingsManager.h"
+#include "FlightMapSettings.h"
 #include <QGCLoggingCategory.h>
 
 #include <QtNetwork/QNetworkRequest>
@@ -19,6 +21,36 @@
 #include <QtLocation/private/qgeotilespec_p.h>
 
 QGC_LOGGING_CATEGORY(QGeoTileFetcherQGCLog, "qgc.qtlocationplugin.qgeotilefetcherqgc")
+
+namespace {
+
+SharedMapProvider providerFromCurrentMapSettings()
+{
+    FlightMapSettings *const flightMapSettings = SettingsManager::instance()->flightMapSettings();
+    if (!flightMapSettings) {
+        return nullptr;
+    }
+
+    const QString providerName = flightMapSettings->mapProvider()->rawValue().toString().trimmed();
+    const QString mapType = flightMapSettings->mapType()->rawValue().toString().trimmed();
+    if (providerName.isEmpty() || mapType.isEmpty()) {
+        return nullptr;
+    }
+
+    return UrlFactory::getMapProviderFromProviderType(QStringLiteral("%1 %2").arg(providerName, mapType));
+}
+
+SharedMapProvider resolveProvider(int mapId)
+{
+    SharedMapProvider provider = UrlFactory::getMapProviderFromQtMapId(mapId);
+    if (provider) {
+        return provider;
+    }
+
+    return providerFromCurrentMapSettings();
+}
+
+} // namespace
 
 QGeoTileFetcherQGC::QGeoTileFetcherQGC(QNetworkAccessManager *networkManager, const QVariantMap &parameters, QGeoTiledMappingManagerEngineQGC *parent)
     : QGeoTileFetcher(parent)
@@ -41,7 +73,7 @@ QGeoTileFetcherQGC::~QGeoTileFetcherQGC()
 
 QGeoTiledMapReply* QGeoTileFetcherQGC::getTileImage(const QGeoTileSpec &spec)
 {
-    const SharedMapProvider provider = UrlFactory::getMapProviderFromQtMapId(spec.mapId());
+    const SharedMapProvider provider = resolveProvider(spec.mapId());
     if (!provider) {
         return nullptr;
     }
@@ -94,7 +126,7 @@ void QGeoTileFetcherQGC::handleReply(QGeoTiledMapReply *reply, const QGeoTileSpe
 
 QNetworkRequest QGeoTileFetcherQGC::getNetworkRequest(int mapId, int x, int y, int zoom)
 {
-    const SharedMapProvider mapProvider = UrlFactory::getMapProviderFromQtMapId(mapId);
+    const SharedMapProvider mapProvider = resolveProvider(mapId);
 
     QNetworkRequest request;
     request.setUrl(mapProvider->getTileURL(x, y, zoom));

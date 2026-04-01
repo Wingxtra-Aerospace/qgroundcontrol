@@ -14,6 +14,7 @@ import QtLocation
 import QtPositioning
 import QtQuick.Layouts
 import QtQuick.Window
+import QtCore
 
 import QGroundControl
 import QGroundControl.FlightMap
@@ -73,22 +74,38 @@ Item {
     property bool _uploadSessionActive:                 false
     property real _normalizedUploadProgressPct:         _missionController ? Math.max(0.0, Math.min(1.0, _missionController.progressPct)) : 0
     readonly property int _mavCmdWaypoint:              16
+    readonly property int _mavCmdLoiterUnlim:           17
     readonly property int _mavCmdRTL:                   20
     readonly property int _mavCmdLoiterToAlt:           31
+    readonly property int _dispatchStopModeAuto:        0
+    readonly property int _dispatchStopModeConfirm:     1
+    readonly property int _dispatchPayloadNone:         0
+    readonly property int _dispatchPayloadPwmWinch:     1
 
     property string _dispatchTransitAltitudeText:       "80"
+    property int _dispatchAltitudeMode:                 _dispatchPlannerSettings.altitudeMode
     property bool _dispatchPickupEnabled:               true
     property string _dispatchPickupCoordinateText:      ""
     property string _dispatchPickupAltitudeText:        "15"
+    property int _dispatchPickupStopMode:               _dispatchStopModeConfirm
     property string _dispatchDeliveryCoordinateText:    ""
     property string _dispatchDeliveryAltitudeText:      "15"
+    property int _dispatchDeliveryStopMode:             _dispatchStopModeConfirm
+    property int _dispatchPayloadMode:                  _dispatchPayloadNone
+    property string _dispatchWinchServoOutputText:      ""
+    property string _dispatchWinchLowerPwmText:         ""
+    property string _dispatchWinchRetractPwmText:       ""
+    property string _dispatchWinchLowerTimeText:        "3"
+    property string _dispatchWinchRetractTimeText:      "3"
 
     property var _dispatchTakeoffItem:                  null
     property var _dispatchPickupTransitItem:            null
     property var _dispatchPickupLoiterItem:             null
+    property var _dispatchPickupConfirmItem:            null
     property var _dispatchPickupClimbItem:              null
     property var _dispatchDeliveryTransitItem:          null
     property var _dispatchDeliveryLoiterItem:           null
+    property var _dispatchDeliveryConfirmItem:          null
     property var _dispatchDeliveryClimbItem:            null
     property var _dispatchRTLItem:                      null
     property var  _dispatchTrackedVehicle:              QGroundControl.multiVehicleManager.activeVehicle
@@ -106,6 +123,48 @@ Item {
     readonly property int       _layerUTMSP:                4 // Additional Tab button when UTMSP is enabled
     readonly property string    _armedVehicleUploadPrompt:  qsTr("Vehicle is currently armed. Do you want to upload the mission to the vehicle?")
 
+    readonly property var _dispatchAltitudeModeOptions: {
+        const options = [
+            { text: QGroundControl.altitudeModeShortDescription(QGroundControl.AltitudeModeCalcAboveTerrain), value: QGroundControl.AltitudeModeCalcAboveTerrain },
+            { text: QGroundControl.altitudeModeShortDescription(QGroundControl.AltitudeModeRelative), value: QGroundControl.AltitudeModeRelative }
+        ]
+
+        if (_planMasterController && _planMasterController.controllerVehicle && _planMasterController.controllerVehicle.supportsTerrainFrame) {
+            options.push({ text: QGroundControl.altitudeModeShortDescription(QGroundControl.AltitudeModeTerrainFrame), value: QGroundControl.AltitudeModeTerrainFrame })
+        }
+
+        if (QGroundControl.corePlugin.options.showMissionAbsoluteAltitude) {
+            options.push({ text: QGroundControl.altitudeModeShortDescription(QGroundControl.AltitudeModeAbsolute), value: QGroundControl.AltitudeModeAbsolute })
+        }
+
+        return options
+    }
+
+    readonly property var _dispatchStopModeOptions: [
+        { text: qsTr("Auto"), value: _dispatchStopModeAuto },
+        { text: qsTr("Confirm"), value: _dispatchStopModeConfirm }
+    ]
+
+    readonly property var _dispatchPayloadOptions: [
+        { text: qsTr("None"), value: _dispatchPayloadNone },
+        { text: qsTr("PWM Winch"), value: _dispatchPayloadPwmWinch }
+    ]
+
+    Settings {
+        id:         _dispatchPlannerSettings
+        category:   "DispatchPlanner"
+
+        property int altitudeMode:       QGroundControl.AltitudeModeCalcAboveTerrain
+        property int pickupStopMode:     _root._dispatchStopModeConfirm
+        property int deliveryStopMode:   _root._dispatchStopModeConfirm
+        property int payloadMode:        _root._dispatchPayloadNone
+        property int winchServoOutput:   0
+        property int winchLowerPwm:      0
+        property int winchRetractPwm:    0
+        property real winchLowerTimeSecs:   3
+        property real winchRetractTimeSecs: 3
+    }
+
 
     function mapCenter() {
         var coordinate = editorMap.center
@@ -118,6 +177,98 @@ Item {
     function _dispatchParseNumber(text) {
         var value = parseFloat(String(text).trim())
         return isNaN(value) ? Number.NaN : value
+    }
+
+    function _dispatchParseInteger(text) {
+        var value = parseInt(String(text).trim())
+        return isNaN(value) ? Number.NaN : value
+    }
+
+    function _dispatchResolvedAltitudeMode(altitudeMode) {
+        if (altitudeMode === QGroundControl.AltitudeModeTerrainFrame &&
+                (!_planMasterController ||
+                 !_planMasterController.controllerVehicle ||
+                 !_planMasterController.controllerVehicle.supportsTerrainFrame)) {
+            return QGroundControl.AltitudeModeCalcAboveTerrain
+        }
+
+        if (altitudeMode === QGroundControl.AltitudeModeAbsolute &&
+                !QGroundControl.corePlugin.options.showMissionAbsoluteAltitude) {
+            return QGroundControl.AltitudeModeCalcAboveTerrain
+        }
+
+        return altitudeMode
+    }
+
+    function _dispatchSetAltitudeMode(altitudeMode) {
+        var resolvedAltitudeMode = _dispatchResolvedAltitudeMode(altitudeMode)
+        if (_dispatchAltitudeMode !== resolvedAltitudeMode) {
+            _dispatchAltitudeMode = resolvedAltitudeMode
+        }
+        if (_dispatchPlannerSettings.altitudeMode !== resolvedAltitudeMode) {
+            _dispatchPlannerSettings.altitudeMode = resolvedAltitudeMode
+        }
+        _syncDispatchMissionTemplate()
+    }
+
+    function _dispatchAltitudeModeOptionIndex(altitudeMode) {
+        var resolvedAltitudeMode = _dispatchResolvedAltitudeMode(altitudeMode)
+        for (var i = 0; i < _dispatchAltitudeModeOptions.length; i++) {
+            if (_dispatchAltitudeModeOptions[i].value === resolvedAltitudeMode) {
+                return i
+            }
+        }
+
+        return 0
+    }
+
+    function _dispatchPayloadOptionIndex(payloadMode) {
+        for (var i = 0; i < _dispatchPayloadOptions.length; i++) {
+            if (_dispatchPayloadOptions[i].value === payloadMode) {
+                return i
+            }
+        }
+
+        return 0
+    }
+
+    function _dispatchSetDeliveryPayloadMode(payloadMode) {
+        var normalizedPayloadMode = payloadMode === _dispatchPayloadPwmWinch ? _dispatchPayloadPwmWinch : _dispatchPayloadNone
+        _dispatchPayloadMode = normalizedPayloadMode
+        _dispatchPlannerSettings.payloadMode = normalizedPayloadMode
+        _syncDispatchMissionTemplate()
+    }
+
+    function _dispatchPersistWinchConfig() {
+        var servoOutput = _dispatchParseInteger(_dispatchWinchServoOutputText)
+        var lowerPwm = _dispatchParseInteger(_dispatchWinchLowerPwmText)
+        var retractPwm = _dispatchParseInteger(_dispatchWinchRetractPwmText)
+        var lowerTime = _dispatchParseNumber(_dispatchWinchLowerTimeText)
+        var retractTime = _dispatchParseNumber(_dispatchWinchRetractTimeText)
+        _dispatchPlannerSettings.winchServoOutput = isNaN(servoOutput) ? 0 : servoOutput
+        _dispatchPlannerSettings.winchLowerPwm = isNaN(lowerPwm) ? 0 : lowerPwm
+        _dispatchPlannerSettings.winchRetractPwm = isNaN(retractPwm) ? 0 : retractPwm
+        _dispatchPlannerSettings.winchLowerTimeSecs = isNaN(lowerTime) || lowerTime < 0 ? 0 : lowerTime
+        _dispatchPlannerSettings.winchRetractTimeSecs = isNaN(retractTime) || retractTime < 0 ? 0 : retractTime
+    }
+
+    function _dispatchDeliveryWinchConfigured() {
+        var servoOutput = _dispatchParseInteger(_dispatchWinchServoOutputText)
+        var lowerPwm = _dispatchParseInteger(_dispatchWinchLowerPwmText)
+        var retractPwm = _dispatchParseInteger(_dispatchWinchRetractPwmText)
+        return !isNaN(servoOutput) && servoOutput > 0 &&
+                !isNaN(lowerPwm) && lowerPwm >= 500 && lowerPwm <= 2500 &&
+                !isNaN(retractPwm) && retractPwm >= 500 && retractPwm <= 2500
+    }
+
+    function _dispatchWinchTimingsConfigured() {
+        var lowerTime = _dispatchParseNumber(_dispatchWinchLowerTimeText)
+        var retractTime = _dispatchParseNumber(_dispatchWinchRetractTimeText)
+        return !isNaN(lowerTime) && lowerTime >= 0 && !isNaN(retractTime) && retractTime >= 0
+    }
+
+    function _dispatchStopRequiresPayloadHold(stopMode) {
+        return stopMode === _dispatchStopModeConfirm || _dispatchPayloadMode === _dispatchPayloadPwmWinch
     }
 
     function _dispatchCoordinateIsValid(latitude, longitude) {
@@ -165,20 +316,31 @@ Item {
         _dispatchTakeoffItem = null
         _dispatchPickupTransitItem = null
         _dispatchPickupLoiterItem = null
+        _dispatchPickupConfirmItem = null
         _dispatchPickupClimbItem = null
         _dispatchDeliveryTransitItem = null
         _dispatchDeliveryLoiterItem = null
+        _dispatchDeliveryConfirmItem = null
         _dispatchDeliveryClimbItem = null
         _dispatchRTLItem = null
     }
 
     function _resetDispatchFieldValues() {
+        _dispatchAltitudeMode = _dispatchResolvedAltitudeMode(_dispatchPlannerSettings.altitudeMode)
         _dispatchTransitAltitudeText = _dispatchDefaultTakeoffAltitude.toFixed(0)
         _dispatchPickupEnabled = true
         _dispatchPickupCoordinateText = ""
         _dispatchPickupAltitudeText = "15"
+        _dispatchPickupStopMode = (_dispatchPlannerSettings.pickupStopMode === _dispatchStopModeAuto) ? _dispatchStopModeAuto : _dispatchStopModeConfirm
         _dispatchDeliveryCoordinateText = ""
         _dispatchDeliveryAltitudeText = "15"
+        _dispatchDeliveryStopMode = (_dispatchPlannerSettings.deliveryStopMode === _dispatchStopModeAuto) ? _dispatchStopModeAuto : _dispatchStopModeConfirm
+        _dispatchPayloadMode = (_dispatchPlannerSettings.payloadMode === _dispatchPayloadPwmWinch) ? _dispatchPayloadPwmWinch : _dispatchPayloadNone
+        _dispatchWinchServoOutputText = _dispatchPlannerSettings.winchServoOutput > 0 ? _dispatchPlannerSettings.winchServoOutput.toString() : ""
+        _dispatchWinchLowerPwmText = _dispatchPlannerSettings.winchLowerPwm > 0 ? _dispatchPlannerSettings.winchLowerPwm.toString() : ""
+        _dispatchWinchRetractPwmText = _dispatchPlannerSettings.winchRetractPwm > 0 ? _dispatchPlannerSettings.winchRetractPwm.toString() : ""
+        _dispatchWinchLowerTimeText = _dispatchPlannerSettings.winchLowerTimeSecs > 0 ? _dispatchPlannerSettings.winchLowerTimeSecs.toString() : "3"
+        _dispatchWinchRetractTimeText = _dispatchPlannerSettings.winchRetractTimeSecs > 0 ? _dispatchPlannerSettings.winchRetractTimeSecs.toString() : "3"
     }
 
     function _resetDispatchPlannerState() {
@@ -224,7 +386,7 @@ Item {
             item.coordinate = coordinate
         }
         if (item.specifiesAltitude && !isNaN(altitude)) {
-            item.altitudeMode = QGroundControl.AltitudeModeCalcAboveTerrain
+            item.altitudeMode = _dispatchResolvedAltitudeMode(_dispatchAltitudeMode)
             item.altitude.rawValue = altitude
         }
     }
@@ -239,6 +401,7 @@ Item {
 
         var transitAltitude = _dispatchParseNumber(_dispatchTransitAltitudeText)
         if (takeoffItem && takeoffItem.specifiesAltitude && !isNaN(transitAltitude)) {
+            takeoffItem.altitudeMode = QGroundControl.AltitudeModeRelative
             takeoffItem.altitude.rawValue = transitAltitude
         }
 
@@ -268,7 +431,7 @@ Item {
             return
         }
 
-        _missionController.globalAltitudeMode = QGroundControl.AltitudeModeCalcAboveTerrain
+        _missionController.globalAltitudeMode = _dispatchResolvedAltitudeMode(_dispatchAltitudeMode)
         _appSettings.offlineEditingHoverSpeed.rawValue = _dispatchDefaultHoverSpeed
 
         var takeoffItem = _dispatchEnsureTakeoffItem()
@@ -280,9 +443,11 @@ Item {
 
         _dispatchRemoveManagedItem("_dispatchPickupTransitItem")
         _dispatchRemoveManagedItem("_dispatchPickupLoiterItem")
+        _dispatchRemoveManagedItem("_dispatchPickupConfirmItem")
         _dispatchRemoveManagedItem("_dispatchPickupClimbItem")
         _dispatchRemoveManagedItem("_dispatchDeliveryTransitItem")
         _dispatchRemoveManagedItem("_dispatchDeliveryLoiterItem")
+        _dispatchRemoveManagedItem("_dispatchDeliveryConfirmItem")
         _dispatchRemoveManagedItem("_dispatchDeliveryClimbItem")
         _dispatchRemoveManagedItem("_dispatchRTLItem")
 
@@ -291,12 +456,18 @@ Item {
         if (_dispatchPickupEnabled && pickupCoordinate) {
             _dispatchInsertManagedItem("_dispatchPickupTransitItem", insertIndex++, _mavCmdWaypoint, pickupCoordinate, transitAltitude)
             _dispatchInsertManagedItem("_dispatchPickupLoiterItem", insertIndex++, _mavCmdLoiterToAlt, pickupCoordinate, pickupAltitude)
+            if (_dispatchStopRequiresPayloadHold(_dispatchPickupStopMode)) {
+                _dispatchInsertManagedItem("_dispatchPickupConfirmItem", insertIndex++, _mavCmdLoiterUnlim, pickupCoordinate, pickupAltitude)
+            }
             _dispatchInsertManagedItem("_dispatchPickupClimbItem", insertIndex++, _mavCmdWaypoint, pickupCoordinate, transitAltitude)
         }
 
         if (deliveryCoordinate) {
             _dispatchInsertManagedItem("_dispatchDeliveryTransitItem", insertIndex++, _mavCmdWaypoint, deliveryCoordinate, transitAltitude)
             _dispatchInsertManagedItem("_dispatchDeliveryLoiterItem", insertIndex++, _mavCmdLoiterToAlt, deliveryCoordinate, deliveryAltitude)
+            if (_dispatchStopRequiresPayloadHold(_dispatchDeliveryStopMode)) {
+                _dispatchInsertManagedItem("_dispatchDeliveryConfirmItem", insertIndex++, _mavCmdLoiterUnlim, deliveryCoordinate, deliveryAltitude)
+            }
             _dispatchInsertManagedItem("_dispatchDeliveryClimbItem", insertIndex++, _mavCmdWaypoint, deliveryCoordinate, transitAltitude)
             _dispatchEnsureRTLAtMissionEnd()
         }
@@ -1479,6 +1650,15 @@ Item {
                             _root._syncDispatchMissionTemplate()
                         }
                     }
+
+                    QGCLabel { text: qsTr("Altitude Reference") }
+                    QGCComboBox {
+                        Layout.fillWidth:   true
+                        model:              _root._dispatchAltitudeModeOptions
+                        textRole:           "text"
+                        currentIndex:       _root._dispatchAltitudeModeOptionIndex(_root._dispatchAltitudeMode)
+                        onActivated: (index) => _root._dispatchSetAltitudeMode(_root._dispatchAltitudeModeOptions[index].value)
+                    }
                 }
 
                 QGCCheckBox {
@@ -1524,6 +1704,19 @@ Item {
                             _root._syncDispatchMissionTemplate()
                         }
                     }
+
+                    QGCLabel { text: qsTr("Pickup Continue") }
+                    QGCComboBox {
+                        Layout.fillWidth:   true
+                        model:              _root._dispatchStopModeOptions
+                        textRole:           "text"
+                        currentIndex:       _root._dispatchPickupStopMode
+                        onActivated: (index) => {
+                            _root._dispatchPickupStopMode = _root._dispatchStopModeOptions[index].value
+                            _dispatchPlannerSettings.pickupStopMode = _root._dispatchPickupStopMode
+                            _root._syncDispatchMissionTemplate()
+                        }
+                    }
                 }
 
                 GridLayout {
@@ -1553,6 +1746,119 @@ Item {
                             _root._syncDispatchMissionTemplate()
                         }
                     }
+
+                    QGCLabel { text: qsTr("Delivery Continue") }
+                    QGCComboBox {
+                        Layout.fillWidth:   true
+                        model:              _root._dispatchStopModeOptions
+                        textRole:           "text"
+                        currentIndex:       _root._dispatchDeliveryStopMode
+                        onActivated: (index) => {
+                            _root._dispatchDeliveryStopMode = _root._dispatchStopModeOptions[index].value
+                            _dispatchPlannerSettings.deliveryStopMode = _root._dispatchDeliveryStopMode
+                            _root._syncDispatchMissionTemplate()
+                        }
+                    }
+
+                    QGCLabel { text: qsTr("Payload Operation") }
+                    QGCComboBox {
+                        Layout.fillWidth:   true
+                        model:              _root._dispatchPayloadOptions
+                        textRole:           "text"
+                        currentIndex:       _root._dispatchPayloadOptionIndex(_root._dispatchPayloadMode)
+                        onActivated: (index) => _root._dispatchSetDeliveryPayloadMode(_root._dispatchPayloadOptions[index].value)
+                    }
+                }
+
+                QGCLabel {
+                    Layout.fillWidth:   true
+                    wrapMode:           Text.WordWrap
+                    visible:            _root._dispatchPayloadMode === _root._dispatchPayloadPwmWinch
+                    text:               qsTr("PWM winch settings apply to both pickup and delivery stops. Nexus will send a servo output number and PWM values using ArduPilot servo commands.")
+                }
+
+                GridLayout {
+                    Layout.fillWidth:   true
+                    columns:            2
+                    columnSpacing:      _margin
+                    rowSpacing:         _margin
+                    visible:            _root._dispatchPayloadMode === _root._dispatchPayloadPwmWinch
+
+                    QGCLabel { text: qsTr("Winch Servo Output") }
+                    QGCTextField {
+                        Layout.fillWidth:   true
+                        text:               _root._dispatchWinchServoOutputText
+                        inputMethodHints:   Qt.ImhDigitsOnly
+                        placeholderText:    qsTr("e.g. 8")
+                        onEditingFinished: {
+                            _root._dispatchWinchServoOutputText = text.trim()
+                            _root._dispatchPersistWinchConfig()
+                        }
+                    }
+
+                    QGCLabel { text: qsTr("Lower Winch PWM") }
+                    QGCTextField {
+                        Layout.fillWidth:   true
+                        text:               _root._dispatchWinchLowerPwmText
+                        inputMethodHints:   Qt.ImhDigitsOnly
+                        placeholderText:    qsTr("e.g. 1900")
+                        onEditingFinished: {
+                            _root._dispatchWinchLowerPwmText = text.trim()
+                            _root._dispatchPersistWinchConfig()
+                        }
+                    }
+
+                    QGCLabel { text: qsTr("Retract Winch PWM") }
+                    QGCTextField {
+                        Layout.fillWidth:   true
+                        text:               _root._dispatchWinchRetractPwmText
+                        inputMethodHints:   Qt.ImhDigitsOnly
+                        placeholderText:    qsTr("e.g. 1100")
+                        onEditingFinished: {
+                            _root._dispatchWinchRetractPwmText = text.trim()
+                            _root._dispatchPersistWinchConfig()
+                        }
+                    }
+
+                    QGCLabel {
+                        visible:    _root._dispatchPickupStopMode === _root._dispatchStopModeAuto || _root._dispatchDeliveryStopMode === _root._dispatchStopModeAuto
+                        text:       qsTr("Lower Time (s)")
+                    }
+                    QGCTextField {
+                        visible:            _root._dispatchPickupStopMode === _root._dispatchStopModeAuto || _root._dispatchDeliveryStopMode === _root._dispatchStopModeAuto
+                        Layout.fillWidth:   true
+                        text:               _root._dispatchWinchLowerTimeText
+                        inputMethodHints:   Qt.ImhFormattedNumbersOnly
+                        placeholderText:    qsTr("e.g. 3")
+                        onEditingFinished: {
+                            _root._dispatchWinchLowerTimeText = text.trim()
+                            _root._dispatchPersistWinchConfig()
+                        }
+                    }
+
+                    QGCLabel {
+                        visible:    _root._dispatchPickupStopMode === _root._dispatchStopModeAuto || _root._dispatchDeliveryStopMode === _root._dispatchStopModeAuto
+                        text:       qsTr("Retract Time (s)")
+                    }
+                    QGCTextField {
+                        visible:            _root._dispatchPickupStopMode === _root._dispatchStopModeAuto || _root._dispatchDeliveryStopMode === _root._dispatchStopModeAuto
+                        Layout.fillWidth:   true
+                        text:               _root._dispatchWinchRetractTimeText
+                        inputMethodHints:   Qt.ImhFormattedNumbersOnly
+                        placeholderText:    qsTr("e.g. 3")
+                        onEditingFinished: {
+                            _root._dispatchWinchRetractTimeText = text.trim()
+                            _root._dispatchPersistWinchConfig()
+                        }
+                    }
+                }
+
+                QGCLabel {
+                    Layout.fillWidth:   true
+                    wrapMode:           Text.WordWrap
+                    color:              qgcPal.warningText
+                    visible:            _root._dispatchPayloadMode === _root._dispatchPayloadPwmWinch && (!_root._dispatchDeliveryWinchConfigured() || ((_root._dispatchPickupStopMode === _root._dispatchStopModeAuto || _root._dispatchDeliveryStopMode === _root._dispatchStopModeAuto) && !_root._dispatchWinchTimingsConfigured()))
+                    text:               qsTr("Set the winch output and PWM values before flight. If any stop is Auto, also set valid lower and retract times. ArduPilot executes the raw PWM you send; it does not infer lower versus retract for you.")
                 }
             }
 

@@ -54,6 +54,7 @@ FlightMap {
     property bool   _keepVehicleCentered:       pipMode ? true : false
     property bool   _saveZoomLevelSetting:      true
     property bool   _declutterMap:              _mapUxSettings.declutterMapEnabled
+    property alias  vehicleTelemetryOverlayEnabled: _mapUxSettings.vehicleTelemetryOverlayEnabled
     property bool   followVehicleEnabled:       _keepMapCenteredOnVehicle
     property string viewPanMode:                _keepMapCenteredOnVehicle ? "follow" : _manualPanMode
     property bool   declutterEnabled:           _declutterMap
@@ -138,6 +139,14 @@ FlightMap {
         _declutterMap = !_declutterMap
     }
 
+    function toggleVehicleTelemetryOverlay() {
+        vehicleTelemetryOverlayEnabled = !vehicleTelemetryOverlayEnabled
+    }
+
+    function setVehicleTelemetryOverlayEnabled(enabled) {
+        vehicleTelemetryOverlayEnabled = (enabled === true)
+    }
+
     function centerOnActiveVehicle() {
         if (!_activeVehicleCoordinate.isValid) {
             return
@@ -173,6 +182,7 @@ FlightMap {
         category:   "NexusFlyMapUX"
 
         property bool declutterMapEnabled: false
+        property bool vehicleTelemetryOverlayEnabled: false
     }
 
     function _adjustMapZoomForPipMode() {
@@ -433,6 +443,7 @@ FlightMap {
             coordinate:     object.coordinate
             map:            _root
             size:           pipMode ? ScreenTools.defaultFontPixelHeight : ScreenTools.defaultFontPixelHeight * 3
+            showTelemetryOverlay: _root.vehicleTelemetryOverlayEnabled && !pipMode
             z:              QGroundControl.zOrderVehicles
         }
     }
