@@ -45,6 +45,7 @@ Item {
     readonly property real  _toolsMargin:               ScreenTools.defaultFontPixelWidth * 0.75
     readonly property real  _radius:                    ScreenTools.defaultFontPixelWidth  * 0.5
     readonly property real  _rightPanelWidth:           Math.min(width / 3, ScreenTools.defaultFontPixelWidth * 30)
+    readonly property real  _dispatchLeafletWidth:      Math.min(width * 0.36, ScreenTools.defaultFontPixelWidth * 42)
     readonly property var   _defaultVehicleCoordinate:  QtPositioning.coordinate(37.803784, -122.462276)
     readonly property bool  _waypointsOnlyMode:         QGroundControl.corePlugin.options.missionWaypointsOnly
 
@@ -95,6 +96,7 @@ Item {
     property string _dispatchWinchServoOutputText:      ""
     property string _dispatchWinchLowerPwmText:         ""
     property string _dispatchWinchRetractPwmText:       ""
+    property string _dispatchWinchPausePwmText:         ""
     property string _dispatchWinchLowerTimeText:        "3"
     property string _dispatchWinchRetractTimeText:      "3"
 
@@ -161,6 +163,7 @@ Item {
         property int winchServoOutput:   0
         property int winchLowerPwm:      0
         property int winchRetractPwm:    0
+        property int winchPausePwm:      0
         property real winchLowerTimeSecs:   3
         property real winchRetractTimeSecs: 3
     }
@@ -243,11 +246,13 @@ Item {
         var servoOutput = _dispatchParseInteger(_dispatchWinchServoOutputText)
         var lowerPwm = _dispatchParseInteger(_dispatchWinchLowerPwmText)
         var retractPwm = _dispatchParseInteger(_dispatchWinchRetractPwmText)
+        var pausePwm = _dispatchParseInteger(_dispatchWinchPausePwmText)
         var lowerTime = _dispatchParseNumber(_dispatchWinchLowerTimeText)
         var retractTime = _dispatchParseNumber(_dispatchWinchRetractTimeText)
         _dispatchPlannerSettings.winchServoOutput = isNaN(servoOutput) ? 0 : servoOutput
         _dispatchPlannerSettings.winchLowerPwm = isNaN(lowerPwm) ? 0 : lowerPwm
         _dispatchPlannerSettings.winchRetractPwm = isNaN(retractPwm) ? 0 : retractPwm
+        _dispatchPlannerSettings.winchPausePwm = isNaN(pausePwm) ? 0 : pausePwm
         _dispatchPlannerSettings.winchLowerTimeSecs = isNaN(lowerTime) || lowerTime < 0 ? 0 : lowerTime
         _dispatchPlannerSettings.winchRetractTimeSecs = isNaN(retractTime) || retractTime < 0 ? 0 : retractTime
     }
@@ -339,6 +344,7 @@ Item {
         _dispatchWinchServoOutputText = _dispatchPlannerSettings.winchServoOutput > 0 ? _dispatchPlannerSettings.winchServoOutput.toString() : ""
         _dispatchWinchLowerPwmText = _dispatchPlannerSettings.winchLowerPwm > 0 ? _dispatchPlannerSettings.winchLowerPwm.toString() : ""
         _dispatchWinchRetractPwmText = _dispatchPlannerSettings.winchRetractPwm > 0 ? _dispatchPlannerSettings.winchRetractPwm.toString() : ""
+        _dispatchWinchPausePwmText = _dispatchPlannerSettings.winchPausePwm > 0 ? _dispatchPlannerSettings.winchPausePwm.toString() : ""
         _dispatchWinchLowerTimeText = _dispatchPlannerSettings.winchLowerTimeSecs > 0 ? _dispatchPlannerSettings.winchLowerTimeSecs.toString() : "3"
         _dispatchWinchRetractTimeText = _dispatchPlannerSettings.winchRetractTimeSecs > 0 ? _dispatchPlannerSettings.winchRetractTimeSecs.toString() : "3"
     }
@@ -1531,6 +1537,7 @@ Item {
 
         ColumnLayout {
             id:         columnHolder
+            width:      _root.isDispatchEntry ? Math.max(ScreenTools.defaultFontPixelWidth * 28, _root._dispatchLeafletWidth) : implicitWidth
             spacing:    _margin
 
             property string _overwriteText: qsTr("Plan overwrite")
@@ -1631,7 +1638,7 @@ Item {
                 QGCLabel {
                     Layout.fillWidth:   true
                     wrapMode:           Text.WordWrap
-                    text:               qsTr("Transit altitude is used for takeoff, travel legs, climb-out after pickup or delivery, and the climb before RTL.")
+                    text:               qsTr("Transit altitude is used for takeoff, route legs, climb-out after pickup or delivery, and the climb before RTL.")
                 }
 
                 GridLayout {
@@ -1673,7 +1680,7 @@ Item {
                 QGCLabel {
                     Layout.fillWidth:   true
                     wrapMode:           Text.WordWrap
-                    text:               qsTr("If unchecked, package pickup is assumed to be from base.")
+                    text:               qsTr("If unchecked, pickup is assumed to be from base.")
                 }
 
                 GridLayout {
@@ -1774,7 +1781,7 @@ Item {
                     Layout.fillWidth:   true
                     wrapMode:           Text.WordWrap
                     visible:            _root._dispatchPayloadMode === _root._dispatchPayloadPwmWinch
-                    text:               qsTr("PWM winch settings apply to both pickup and delivery stops. Nexus will send a servo output number and PWM values using ArduPilot servo commands.")
+                    text:               qsTr("PWM winch settings apply to pickup and delivery. Nexus sends raw servo output and PWM values using ArduPilot servo commands.")
                 }
 
                 GridLayout {
@@ -1820,6 +1827,18 @@ Item {
                         }
                     }
 
+                    QGCLabel { text: qsTr("Pause Winch PWM") }
+                    QGCTextField {
+                        Layout.fillWidth:   true
+                        text:               _root._dispatchWinchPausePwmText
+                        inputMethodHints:   Qt.ImhDigitsOnly
+                        placeholderText:    qsTr("Optional neutral PWM")
+                        onEditingFinished: {
+                            _root._dispatchWinchPausePwmText = text.trim()
+                            _root._dispatchPersistWinchConfig()
+                        }
+                    }
+
                     QGCLabel {
                         visible:    _root._dispatchPickupStopMode === _root._dispatchStopModeAuto || _root._dispatchDeliveryStopMode === _root._dispatchStopModeAuto
                         text:       qsTr("Lower Time (s)")
@@ -1858,7 +1877,7 @@ Item {
                     wrapMode:           Text.WordWrap
                     color:              qgcPal.warningText
                     visible:            _root._dispatchPayloadMode === _root._dispatchPayloadPwmWinch && (!_root._dispatchDeliveryWinchConfigured() || ((_root._dispatchPickupStopMode === _root._dispatchStopModeAuto || _root._dispatchDeliveryStopMode === _root._dispatchStopModeAuto) && !_root._dispatchWinchTimingsConfigured()))
-                    text:               qsTr("Set the winch output and PWM values before flight. If any stop is Auto, also set valid lower and retract times. ArduPilot executes the raw PWM you send; it does not infer lower versus retract for you.")
+                    text:               qsTr("Set the winch output and PWM values before flight. If any stop is Auto, also set lower and retract times. ArduPilot executes the raw PWM you send.")
                 }
             }
 

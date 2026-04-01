@@ -206,6 +206,7 @@ Item {
         const headingValue = headingFact ? headingFact.value : Number.NaN;
         const altitudeAmslFactValue = vehicle.altitudeAMSL ? vehicle.altitudeAMSL.rawValue : Number.NaN;
         const altitudeRelativeFactValue = vehicle.altitudeRelative ? vehicle.altitudeRelative.rawValue : Number.NaN;
+        const altitudeAboveTerrainFactValue = vehicle.altitudeAboveTerr ? vehicle.altitudeAboveTerr.rawValue : Number.NaN;
         const coordinateAltitude = vehicleCoordinate ? vehicleCoordinate.altitude : Number.NaN;
 
         const altitudeAmsl = isFinite(_numberValue(altitudeAmslFactValue, Number.NaN))
@@ -222,6 +223,7 @@ Item {
             iconColor: _vehicleIconColorForId(vehicleKey),
             altitudeAmsl: altitudeAmsl,
             altitudeRelative: _numberValue(altitudeRelativeFactValue, Number.NaN),
+            altitudeAboveTerrain: _numberValue(altitudeAboveTerrainFactValue, Number.NaN),
             homeAltitudeAmsl: _homeAltitudeAmslForVehicle(vehicle, vehicleMissionController)
         };
     }

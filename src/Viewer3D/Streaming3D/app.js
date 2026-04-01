@@ -809,6 +809,7 @@
 
         const altitudeAmsl = Number(vehicleState.altitudeAmsl);
         const altitudeRelative = Number(vehicleState.altitudeRelative);
+        const altitudeAboveTerrain = Number(vehicleState.altitudeAboveTerrain);
         const groundSpeed = Number(vehicleState.groundSpeed);
         const homeAltitudeAmsl = Number(vehicleState.homeAltitudeAmsl);
         const vehicleId = vehicleState.id !== undefined && vehicleState.id !== null
@@ -826,23 +827,29 @@
             flying: vehicleState.flying === true,
             altitudeAmsl: Number.isFinite(altitudeAmsl) ? altitudeAmsl : Number.NaN,
             altitudeRelative: Number.isFinite(altitudeRelative) ? altitudeRelative : Number.NaN,
+            altitudeAboveTerrain: Number.isFinite(altitudeAboveTerrain) ? altitudeAboveTerrain : Number.NaN,
             groundSpeed: Number.isFinite(groundSpeed) ? groundSpeed : Number.NaN,
             homeAltitudeAmsl: Number.isFinite(homeAltitudeAmsl) ? homeAltitudeAmsl : Number.NaN
         };
     }
 
-    function normalizeVehiclesState(vehicleStates) {
+    function normalizeVehiclesState(vehicleStates, stabilize) {
         if (!Array.isArray(vehicleStates)) {
             return [];
         }
 
+        const shouldStabilize = (stabilize !== false);
         const normalizedStates = [];
         for (const vehicleState of vehicleStates) {
             const normalized = normalizeVehicleState(vehicleState);
             if (normalized) {
-                const stabilized = stabilizeVehicleRenderState(normalized);
-                if (stabilized) {
-                    normalizedStates.push(stabilized);
+                if (shouldStabilize) {
+                    const stabilized = stabilizeVehicleRenderState(normalized);
+                    if (stabilized) {
+                        normalizedStates.push(stabilized);
+                    }
+                } else {
+                    normalizedStates.push(normalized);
                 }
             }
         }
@@ -872,10 +879,16 @@
             );
             const previousRelativeAltitude = Number(previousState.altitudeRelative);
             const currentRelativeAltitude = Number(normalizedVehicleState.altitudeRelative);
+            const previousAltitudeAboveTerrain = Number(previousState.altitudeAboveTerrain);
+            const currentAltitudeAboveTerrain = Number(normalizedVehicleState.altitudeAboveTerrain);
             const verticalDriftMeters =
                 Number.isFinite(previousRelativeAltitude) && Number.isFinite(currentRelativeAltitude)
                     ? Math.abs(currentRelativeAltitude - previousRelativeAltitude)
-                    : 0.0;
+                    : (
+                        Number.isFinite(previousAltitudeAboveTerrain) && Number.isFinite(currentAltitudeAboveTerrain)
+                            ? Math.abs(currentAltitudeAboveTerrain - previousAltitudeAboveTerrain)
+                            : 0.0
+                    );
 
             if (Number.isFinite(horizontalDriftMeters) &&
                     horizontalDriftMeters <= DISARMED_POSITION_DEADBAND_METERS &&
@@ -892,6 +905,9 @@
                     altitudeRelative: Number.isFinite(previousState.altitudeRelative)
                         ? previousState.altitudeRelative
                         : normalizedVehicleState.altitudeRelative,
+                    altitudeAboveTerrain: Number.isFinite(previousState.altitudeAboveTerrain)
+                        ? previousState.altitudeAboveTerrain
+                        : normalizedVehicleState.altitudeAboveTerrain,
                     _renderStateTimestampMs: sampleTimestampMs
                 });
                 vehicleStableRenderStates.set(vehicleId, stabilizedState);
@@ -936,6 +952,7 @@
         const previousHeading = Number(previousState.heading);
         const previousAltitudeAmsl = Number(previousState.altitudeAmsl);
         const previousAltitudeRelative = Number(previousState.altitudeRelative);
+        const previousAltitudeAboveTerrain = Number(previousState.altitudeAboveTerrain);
         const previousHomeAltitudeAmsl = Number(previousState.homeAltitudeAmsl);
 
         const longitudeDelta = normalizeDeltaLongitude(
@@ -961,6 +978,9 @@
             altitudeRelative: (Number.isFinite(previousAltitudeRelative) && Number.isFinite(normalizedVehicleState.altitudeRelative))
                 ? (previousAltitudeRelative + ((normalizedVehicleState.altitudeRelative - previousAltitudeRelative) * alpha))
                 : normalizedVehicleState.altitudeRelative,
+            altitudeAboveTerrain: (Number.isFinite(previousAltitudeAboveTerrain) && Number.isFinite(normalizedVehicleState.altitudeAboveTerrain))
+                ? (previousAltitudeAboveTerrain + ((normalizedVehicleState.altitudeAboveTerrain - previousAltitudeAboveTerrain) * alpha))
+                : normalizedVehicleState.altitudeAboveTerrain,
             homeAltitudeAmsl: (Number.isFinite(previousHomeAltitudeAmsl) && Number.isFinite(normalizedVehicleState.homeAltitudeAmsl))
                 ? (previousHomeAltitudeAmsl + ((normalizedVehicleState.homeAltitudeAmsl - previousHomeAltitudeAmsl) * alpha))
                 : normalizedVehicleState.homeAltitudeAmsl,
@@ -1195,30 +1215,23 @@
             };
         }
 
-        const terrainRenderedAmsl = sampleTerrainAltitudeAmsl(
-            normalizedVehicleState.longitude,
-            normalizedVehicleState.latitude,
-            true
-        );
         const resolver = window.__qgcAltitudeResolver;
         if (resolver && typeof resolver.resolveAltitudeMetrics === "function") {
             const resolved = resolver.resolveAltitudeMetrics({
                 altitudeAmsl: normalizedVehicleState.altitudeAmsl,
                 altitudeRelative: normalizedVehicleState.altitudeRelative,
                 homeAltitudeAmsl: normalizedVehicleState.homeAltitudeAmsl,
-                terrainAltitudeAmsl: terrainRenderedAmsl,
-                mismatchToleranceMeters: VEHICLE_ALTITUDE_MISMATCH_TOLERANCE_METERS
+                altitudeAboveTerrain: normalizedVehicleState.altitudeAboveTerrain
             });
             if (resolved && Number.isFinite(Number(resolved.aglMeters))) {
                 return resolved;
             }
         }
 
-        // Fallback path mirrors previous resolver behavior.
         const hasAmsl = Number.isFinite(normalizedVehicleState.altitudeAmsl);
         const hasRelative = Number.isFinite(normalizedVehicleState.altitudeRelative);
+        const hasReportedAgl = Number.isFinite(normalizedVehicleState.altitudeAboveTerrain);
         const hasHome = Number.isFinite(normalizedVehicleState.homeAltitudeAmsl);
-        const hasTerrain = Number.isFinite(terrainRenderedAmsl);
         const amslFromRelative = (hasRelative && hasHome)
             ? (normalizedVehicleState.homeAltitudeAmsl + normalizedVehicleState.altitudeRelative)
             : Number.NaN;
@@ -1230,29 +1243,12 @@
                     ? (resolvedAmsl - normalizedVehicleState.homeAltitudeAmsl)
                     : Number.NaN
             );
-        const aglFromAmsl = (Number.isFinite(resolvedAmsl) && hasTerrain)
-            ? (resolvedAmsl - terrainRenderedAmsl)
-            : Number.NaN;
-        const aglFromRelative = (Number.isFinite(amslFromRelative) && hasTerrain)
-            ? (amslFromRelative - terrainRenderedAmsl)
-            : Number.NaN;
 
         let aglMeters = Number.NaN;
         let source = "unknown";
-        if (Number.isFinite(aglFromAmsl) && Number.isFinite(aglFromRelative)) {
-            if (Math.abs(aglFromAmsl - aglFromRelative) > VEHICLE_ALTITUDE_MISMATCH_TOLERANCE_METERS) {
-                aglMeters = aglFromRelative;
-                source = "relative_terrain";
-            } else {
-                aglMeters = aglFromAmsl;
-                source = hasAmsl ? "amsl_terrain" : "relative_terrain";
-            }
-        } else if (Number.isFinite(aglFromRelative)) {
-            aglMeters = aglFromRelative;
-            source = "relative_terrain";
-        } else if (Number.isFinite(aglFromAmsl)) {
-            aglMeters = aglFromAmsl;
-            source = hasAmsl ? "amsl_terrain" : "relative_terrain";
+        if (hasReportedAgl) {
+            aglMeters = normalizedVehicleState.altitudeAboveTerrain;
+            source = "reported_agl";
         } else if (hasRelative) {
             aglMeters = normalizedVehicleState.altitudeRelative;
             source = "relative";
@@ -1264,12 +1260,21 @@
             source = "fallback_zero";
         }
 
+        const terrainAmslMeters = Number.isFinite(resolvedAmsl) && Number.isFinite(aglMeters)
+            ? (resolvedAmsl - aglMeters)
+            : (hasHome && Number.isFinite(resolvedRelative) && Number.isFinite(aglMeters)
+                ? ((normalizedVehicleState.homeAltitudeAmsl + resolvedRelative) - aglMeters)
+                : Number.NaN);
+
         return {
             aglMeters: Math.max(0.0, aglMeters),
             amslMeters: Number.isFinite(resolvedAmsl) ? resolvedAmsl : Number.NaN,
             relativeMeters: Number.isFinite(resolvedRelative) ? resolvedRelative : Number.NaN,
             homeAmslMeters: hasHome ? normalizedVehicleState.homeAltitudeAmsl : Number.NaN,
-            terrainAmslMeters: hasTerrain ? terrainRenderedAmsl : Number.NaN,
+            terrainAmslMeters: terrainAmslMeters,
+            terrainHomeDeltaMeters: Number.isFinite(terrainAmslMeters) && hasHome
+                ? (terrainAmslMeters - normalizedVehicleState.homeAltitudeAmsl)
+                : Number.NaN,
             source: source
         };
     }
@@ -2321,6 +2326,23 @@
         return numericValue.toFixed(fixedDigits) + " m";
     }
 
+    function formatSignedTelemetryMeters(value, decimals) {
+        const numericValue = Number(value);
+        if (!Number.isFinite(numericValue)) {
+            return "--";
+        }
+
+        const fixedDigits = Number.isFinite(Number(decimals)) ? Math.max(0, Math.trunc(Number(decimals))) : 1;
+        const absoluteText = Math.abs(numericValue).toFixed(fixedDigits) + " m";
+        if (numericValue > 0) {
+            return "+" + absoluteText;
+        }
+        if (numericValue < 0) {
+            return "-" + absoluteText;
+        }
+        return absoluteText;
+    }
+
     function vehicleTelemetryTextFromState(normalizedVehicleState, precomputedAltitudeMetrics) {
         if (!normalizedVehicleState) {
             return "";
@@ -2336,7 +2358,7 @@
             : resolveVehicleAltitudeMetrics(normalizedVehicleState);
         return idPrefix +
             "AGL " + formatTelemetryMeters(altitudeMetrics.aglMeters, 1) +
-            " | TERRAIN AMSL " + formatTelemetryMeters(altitudeMetrics.terrainAmslMeters, 1) +
+            " | GROUND VS HOME " + formatSignedTelemetryMeters(altitudeMetrics.terrainHomeDeltaMeters, 1) +
             "\n" +
             "HOME AMSL " + formatTelemetryMeters(altitudeMetrics.homeAmslMeters, 1);
     }
@@ -2484,15 +2506,6 @@
             return 0.0;
         }
 
-        const terrainRenderedAmsl = sampleTerrainAltitudeAmsl(
-            normalizedVehicleState.longitude,
-            normalizedVehicleState.latitude,
-            true
-        );
-        const altitudeAgl = resolveVehicleAltitudeAboveGround(normalizedVehicleState);
-        if (Number.isFinite(terrainRenderedAmsl)) {
-            return terrainRenderedAmsl + altitudeAgl;
-        }
         if (Number.isFinite(normalizedVehicleState.altitudeAmsl)) {
             return normalizedVehicleState.altitudeAmsl;
         }
@@ -2500,10 +2513,39 @@
                 Number.isFinite(normalizedVehicleState.altitudeRelative)) {
             return normalizedVehicleState.homeAltitudeAmsl + normalizedVehicleState.altitudeRelative;
         }
-        if (Number.isFinite(altitudeAgl)) {
-            return altitudeAgl;
+        if (Number.isFinite(normalizedVehicleState.homeAltitudeAmsl) &&
+                Number.isFinite(normalizedVehicleState.altitudeAboveTerrain)) {
+            return normalizedVehicleState.homeAltitudeAmsl + normalizedVehicleState.altitudeAboveTerrain;
+        }
+        if (Number.isFinite(normalizedVehicleState.altitudeRelative)) {
+            return normalizedVehicleState.altitudeRelative;
+        }
+        if (Number.isFinite(normalizedVehicleState.altitudeAboveTerrain)) {
+            return normalizedVehicleState.altitudeAboveTerrain;
         }
         return 0.0;
+    }
+
+    function resolveVehicleMarkerAltitudeAboveRenderedSurface(normalizedVehicleState) {
+        if (!normalizedVehicleState) {
+            return 0.0;
+        }
+
+        const renderAltitudeAmsl = resolveVehicleRenderAltitudeAmsl(normalizedVehicleState);
+        const renderedTerrainAmsl = sampleTerrainAltitudeAmsl(
+            normalizedVehicleState.longitude,
+            normalizedVehicleState.latitude,
+            true
+        );
+
+        if (Number.isFinite(renderAltitudeAmsl) && Number.isFinite(renderedTerrainAmsl)) {
+            return Math.max(0.0, renderAltitudeAmsl - renderedTerrainAmsl);
+        }
+
+        const telemetryAltitudeAgl = resolveVehicleAltitudeAboveGround(normalizedVehicleState);
+        return Number.isFinite(telemetryAltitudeAgl)
+            ? Math.max(0.0, telemetryAltitudeAgl)
+            : 0.0;
     }
 
     function pruneVehicleTrailSamples(samples, nowMs) {
@@ -2669,16 +2711,15 @@
         return marker;
     }
 
-    function applySingleVehicleState(normalizedVehicleState) {
+    function applySingleVehicleState(normalizedVehicleState, telemetryVehicleState) {
         if (!normalizedVehicleState) {
             return false;
         }
 
         const vehicleId = normalizedVehicleState.id || "active";
-        const altitudeMetrics = resolveVehicleAltitudeMetrics(normalizedVehicleState);
-        const altitudeAgl = Number.isFinite(Number(altitudeMetrics.aglMeters))
-            ? Number(altitudeMetrics.aglMeters)
-            : 0.0;
+        const telemetryState = telemetryVehicleState || normalizedVehicleState;
+        const altitudeMetrics = resolveVehicleAltitudeMetrics(telemetryState);
+        const visualAltitudeAboveSurface = resolveVehicleMarkerAltitudeAboveRenderedSurface(telemetryState);
         const marker = ensureVehicleMarker(vehicleId);
         const numberMarker = ensureVehicleNumberMarker(vehicleId);
         const telemetryMarker = vehicleTelemetryOverlayEnabled === true
@@ -2693,12 +2734,12 @@
             normalizedVehicleState.iconSource,
             normalizedVehicleState.iconColor
         );
-        marker.setLngLat([normalizedVehicleState.longitude, normalizedVehicleState.latitude]);
+        marker.setLngLat([telemetryState.longitude, telemetryState.latitude]);
         if (typeof marker.setRotation === "function") {
-            marker.setRotation(normalizedVehicleState.heading);
+            marker.setRotation(telemetryState.heading);
         }
         if (typeof marker.setAltitude === "function") {
-            marker.setAltitude(altitudeAgl);
+            marker.setAltitude(visualAltitudeAboveSurface);
         }
         if (!marker._map) {
             marker.addTo(map);
@@ -2712,9 +2753,9 @@
             if (typeof numberMarker.setOffset === "function") {
                 numberMarker.setOffset([0, -effectiveVehicleNumberOffsetPx()]);
             }
-            numberMarker.setLngLat([normalizedVehicleState.longitude, normalizedVehicleState.latitude]);
+            numberMarker.setLngLat([telemetryState.longitude, telemetryState.latitude]);
             if (typeof numberMarker.setAltitude === "function") {
-                numberMarker.setAltitude(altitudeAgl);
+                numberMarker.setAltitude(visualAltitudeAboveSurface);
             }
             if (!numberMarker._map) {
                 numberMarker.addTo(map);
@@ -2724,15 +2765,15 @@
         if (telemetryMarker) {
             updateVehicleTelemetryElement(
                 telemetryMarker.getElement ? telemetryMarker.getElement() : null,
-                normalizedVehicleState,
+                telemetryState,
                 altitudeMetrics
             );
             if (typeof telemetryMarker.setOffset === "function") {
                 telemetryMarker.setOffset([0, -effectiveVehicleTelemetryOffsetPx()]);
             }
-            telemetryMarker.setLngLat([normalizedVehicleState.longitude, normalizedVehicleState.latitude]);
+            telemetryMarker.setLngLat([telemetryState.longitude, telemetryState.latitude]);
             if (typeof telemetryMarker.setAltitude === "function") {
-                telemetryMarker.setAltitude(altitudeAgl);
+                telemetryMarker.setAltitude(visualAltitudeAboveSurface);
             }
             if (!telemetryMarker._map) {
                 telemetryMarker.addTo(map);
@@ -2750,15 +2791,13 @@
             return;
         }
 
-        const normalizedStates = normalizeVehiclesState(vehicleStates);
+        const normalizedStates = normalizeVehiclesState(vehicleStates, false);
         const activeIds = new Set();
         for (const normalizedState of normalizedStates) {
             const vehicleId = normalizedState.id || "active";
             activeIds.add(vehicleId);
             const altitudeMetrics = resolveVehicleAltitudeMetrics(normalizedState);
-            const altitudeAgl = Number.isFinite(Number(altitudeMetrics.aglMeters))
-                ? Number(altitudeMetrics.aglMeters)
-                : 0.0;
+            const visualAltitudeAboveSurface = resolveVehicleMarkerAltitudeAboveRenderedSurface(normalizedState);
             const telemetryMarker = ensureVehicleTelemetryMarker(vehicleId);
             if (!telemetryMarker) {
                 continue;
@@ -2774,7 +2813,7 @@
             }
             telemetryMarker.setLngLat([normalizedState.longitude, normalizedState.latitude]);
             if (typeof telemetryMarker.setAltitude === "function") {
-                telemetryMarker.setAltitude(altitudeAgl);
+                telemetryMarker.setAltitude(visualAltitudeAboveSurface);
             }
             if (!telemetryMarker._map) {
                 telemetryMarker.addTo(map);
@@ -2789,7 +2828,13 @@
     }
 
     function applyVehiclesState(vehicleStates) {
-        const normalizedStates = normalizeVehiclesState(vehicleStates);
+        const normalizedStates = normalizeVehiclesState(vehicleStates, true);
+        const telemetryStates = normalizeVehiclesState(vehicleStates, false);
+        const telemetryStateById = new Map();
+        for (const telemetryState of telemetryStates) {
+            const telemetryVehicleId = telemetryState.id || "active";
+            telemetryStateById.set(telemetryVehicleId, telemetryState);
+        }
         pendingVehicleState = normalizedStates;
 
         if (!map || !mapLoaded) {
@@ -2805,8 +2850,9 @@
         for (const normalizedState of normalizedStates) {
             const vehicleId = normalizedState.id || "active";
             activeIds.add(vehicleId);
-            applySingleVehicleState(normalizedState);
-            recordVehicleTrailSample(normalizedState, nowMs);
+            const telemetryState = telemetryStateById.get(vehicleId) || normalizedState;
+            applySingleVehicleState(normalizedState, telemetryState);
+            recordVehicleTrailSample(telemetryState, nowMs);
         }
 
         for (const markerId of Array.from(vehicleMarkers.keys())) {
@@ -2891,7 +2937,8 @@
         const normalizedStates = normalizeVehiclesState(
             window.__qgcVehiclesState ||
             pendingVehicleState ||
-            (window.__qgcVehicleState ? [window.__qgcVehicleState] : [])
+            (window.__qgcVehicleState ? [window.__qgcVehicleState] : []),
+            true
         );
 
         if (normalizedStates.length === 0) {
@@ -2917,7 +2964,8 @@
         const normalizedStates = normalizeVehiclesState(
             window.__qgcVehiclesState ||
             pendingVehicleState ||
-            (window.__qgcVehicleState ? [window.__qgcVehicleState] : [])
+            (window.__qgcVehicleState ? [window.__qgcVehicleState] : []),
+            true
         );
         if (normalizedStates.length === 0) {
             return true;

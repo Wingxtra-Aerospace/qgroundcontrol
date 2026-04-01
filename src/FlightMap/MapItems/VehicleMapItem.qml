@@ -108,6 +108,22 @@ MapQuickItem {
         return numericValue.toFixed(1) + " m"
     }
 
+    function _formatSignedTelemetryMeters(value) {
+        const numericValue = Number(value)
+        if (!isFinite(numericValue)) {
+            return "--"
+        }
+
+        const absoluteText = Math.abs(numericValue).toFixed(1) + " m"
+        if (numericValue > 0) {
+            return "+" + absoluteText
+        }
+        if (numericValue < 0) {
+            return "-" + absoluteText
+        }
+        return absoluteText
+    }
+
     function _telemetryVehicleIdPrefix() {
         if (!vehicle || vehicle.id === undefined || vehicle.id === null) {
             return ""
@@ -157,6 +173,16 @@ MapQuickItem {
         return Number.NaN
     }
 
+    function _telemetryGroundVsHomeMeters() {
+        const terrainAmslMeters = _telemetryTerrainAmslMeters()
+        const homeAmslMeters = _telemetryHomeAmslMeters()
+        if (isFinite(terrainAmslMeters) && isFinite(homeAmslMeters)) {
+            return terrainAmslMeters - homeAmslMeters
+        }
+
+        return Number.NaN
+    }
+
     function _vehicleTelemetryText() {
         if (!showTelemetryOverlay || _adsbVehicle || !vehicle) {
             return ""
@@ -164,7 +190,7 @@ MapQuickItem {
 
         return _telemetryVehicleIdPrefix() +
                 "AGL " + _formatTelemetryMeters(_telemetryAglMeters()) +
-                " | TERRAIN AMSL " + _formatTelemetryMeters(_telemetryTerrainAmslMeters()) +
+                " | GROUND VS HOME " + _formatSignedTelemetryMeters(_telemetryGroundVsHomeMeters()) +
                 "\n" +
                 "HOME AMSL " + _formatTelemetryMeters(_telemetryHomeAmslMeters())
     }
@@ -326,15 +352,45 @@ MapQuickItem {
 
         }
 
-        QGCMapLabel {
-            id:                         telemetryOverlayLabel
+        Rectangle {
+            id:                         telemetryOverlayCard
             anchors.top:                vehicleLabel.visible ? vehicleLabel.bottom : parent.bottom
-            anchors.topMargin:          ScreenTools.defaultFontPixelHeight * 0.2
+            anchors.topMargin:          ScreenTools.defaultFontPixelHeight * 0.28
             anchors.horizontalCenter:   parent.horizontalCenter
-            map:                        _map
-            text:                       _vehicleTelemetryText()
-            font.pointSize:             ScreenTools.smallFontPointSize * 0.95
-            visible:                    showTelemetryOverlay && !_adsbVehicle && text.length > 0
+            visible:                    showTelemetryOverlay && !_adsbVehicle && telemetryOverlayText.text.length > 0
+            radius:                     ScreenTools.defaultFontPixelWidth * 0.55
+            color:                      Qt.rgba(0.05, 0.09, 0.15, 0.87)
+            border.width:               1
+            border.color:               Qt.rgba(0.66, 0.82, 0.98, 0.38)
+            opacity:                    0.98
+            implicitWidth:              telemetryOverlayText.implicitWidth + (ScreenTools.defaultFontPixelWidth * 1.35)
+            implicitHeight:             telemetryOverlayText.implicitHeight + (ScreenTools.defaultFontPixelHeight * 0.65)
+
+            Rectangle {
+                anchors.fill:           parent
+                anchors.margins:        -1
+                radius:                 parent.radius + 1
+                color:                  "transparent"
+                border.width:           1
+                border.color:           Qt.rgba(1, 1, 1, 0.08)
+                opacity:                0.85
+            }
+
+            QGCLabel {
+                id:                     telemetryOverlayText
+                anchors.centerIn:       parent
+                width:                  implicitWidth
+                text:                   _vehicleTelemetryText()
+                color:                  "#F4FBFF"
+                style:                  Text.Outline
+                styleColor:             Qt.rgba(0, 0, 0, 0.72)
+                font.pointSize:         ScreenTools.smallFontPointSize * 0.95
+                font.weight:            Font.DemiBold
+                horizontalAlignment:    Text.AlignHCenter
+                verticalAlignment:      Text.AlignVCenter
+                lineHeightMode:         Text.FixedHeight
+                lineHeight:             ScreenTools.defaultFontPixelHeight * 0.9
+            }
         }
     }
 }

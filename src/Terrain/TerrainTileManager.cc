@@ -58,13 +58,14 @@ bool TerrainTileManager::getAltitudesForCoordinates(const QList<QGeoCoordinate> 
 
     const QString elevationProviderName = SettingsManager::instance()->flightMapSettings()->elevationMapProvider()->rawValue().toString();
     const SharedMapProvider provider = UrlFactory::getMapProviderFromProviderType(elevationProviderName);
+    if (!provider) {
+        error = true;
+        qCWarning(TerrainTileManagerLog) << Q_FUNC_INFO << "Unknown elevation provider:" << elevationProviderName;
+        return true;
+    }
+
     for (const QGeoCoordinate &coordinate: coordinates) {
-        const QString tileHash = UrlFactory::getTileHash(
-            provider->getMapName(),
-            provider->long2tileX(coordinate.longitude(), 1),
-            provider->lat2tileY(coordinate.latitude(), 1),
-            1
-        );
+        const QString tileHash = _tileHashForCoordinate(provider->getMapName(), coordinate);
         qCDebug(TerrainTileManagerLog) << Q_FUNC_INFO << "hash:coordinate" << tileHash << coordinate;
 
         TerrainTile* const tile = _getCachedTile(tileHash);
@@ -78,17 +79,13 @@ bool TerrainTileManager::getAltitudesForCoordinates(const QList<QGeoCoordinate> 
             }
             altitudes.push_back(elevation);
         } else if (_state != TerrainQuery::State::Downloading) {
-            QGeoTileSpec spec;
-            spec.setX(provider->long2tileX(coordinate.longitude(), 1));
-            spec.setY(provider->lat2tileY(coordinate.latitude(), 1));
-            spec.setZoom(1);
-            spec.setMapId(provider->getMapId());
-            const QNetworkRequest request = QGeoTileFetcherQGC::getNetworkRequest(spec.mapId(), spec.x(), spec.y(), spec.zoom());
-            QGeoTiledMapReplyQGC* const reply = new QGeoTiledMapReplyQGC(_networkManager, request, spec, this);
-            (void) connect(reply, &QGeoTiledMapReplyQGC::finished, this, &TerrainTileManager::_terrainDone);
-            _state = TerrainQuery::State::Downloading;
-            // TODO: Batch Downloading?
-            return false;
+            if (_requestTileForCoordinate(provider->getMapName(), provider->getMapName(), coordinate, false)) {
+                // TODO: Batch Downloading?
+                return false;
+            }
+
+            error = true;
+            return true;
         } else {
             return false;
         }
@@ -212,6 +209,82 @@ void TerrainTileManager::_tileFailed()
     }
 
     _requestQueue.clear();
+    _clearPendingTileRequest();
+}
+
+bool TerrainTileManager::_requestTileForCoordinate(const QString &providerName, const QString &requestedProviderName, const QGeoCoordinate &coordinate, bool fallbackAttempted)
+{
+    const SharedMapProvider provider = UrlFactory::getMapProviderFromProviderType(providerName);
+    if (!provider) {
+        qCWarning(TerrainTileManagerLog) << Q_FUNC_INFO << "Unknown elevation provider:" << providerName;
+        return false;
+    }
+
+    QGeoTileSpec spec;
+    spec.setX(provider->long2tileX(coordinate.longitude(), 1));
+    spec.setY(provider->lat2tileY(coordinate.latitude(), 1));
+    spec.setZoom(1);
+    spec.setMapId(provider->getMapId());
+
+    const QNetworkRequest request = QGeoTileFetcherQGC::getNetworkRequest(spec.mapId(), spec.x(), spec.y(), spec.zoom());
+    QGeoTiledMapReplyQGC *const reply = new QGeoTiledMapReplyQGC(_networkManager, request, spec, this);
+    (void) connect(reply, &QGeoTiledMapReplyQGC::finished, this, &TerrainTileManager::_terrainDone);
+
+    _pendingTileRequest.coordinate = coordinate;
+    _pendingTileRequest.requestedProviderName = requestedProviderName;
+    _pendingTileRequest.actualProviderName = providerName;
+    _pendingTileRequest.fallbackAttempted = fallbackAttempted;
+    _hasPendingTileRequest = true;
+    _state = TerrainQuery::State::Downloading;
+
+    qCDebug(TerrainTileManagerLog) << Q_FUNC_INFO << "requestedProvider:actualProvider:fallbackAttempted:coordinate"
+                                   << requestedProviderName << providerName << fallbackAttempted << coordinate;
+
+    return true;
+}
+
+bool TerrainTileManager::_retryPendingTileWithFallback()
+{
+    if (!_hasPendingTileRequest) {
+        return false;
+    }
+
+    if (_pendingTileRequest.fallbackAttempted) {
+        return false;
+    }
+
+    if (_pendingTileRequest.requestedProviderName != QString::fromLatin1(CopernicusElevationProvider::kProviderKey)) {
+        return false;
+    }
+
+    qCWarning(TerrainTileManagerLog) << "Copernicus terrain tile failed, retrying with ArduPilot SRTM fallback for"
+                                     << _pendingTileRequest.coordinate;
+
+    return _requestTileForCoordinate(QString::fromLatin1(ArduPilotSRTMElevationProvider::kProviderKey),
+                                     _pendingTileRequest.requestedProviderName,
+                                     _pendingTileRequest.coordinate,
+                                     true);
+}
+
+QString TerrainTileManager::_tileHashForCoordinate(const QString &providerName, const QGeoCoordinate &coordinate) const
+{
+    const SharedMapProvider provider = UrlFactory::getMapProviderFromProviderType(providerName);
+    if (!provider) {
+        return QString();
+    }
+
+    return UrlFactory::getTileHash(
+        provider->getMapName(),
+        provider->long2tileX(coordinate.longitude(), 1),
+        provider->lat2tileY(coordinate.latitude(), 1),
+        1
+    );
+}
+
+void TerrainTileManager::_clearPendingTileRequest()
+{
+    _pendingTileRequest = PendingTileRequestInfo_t{};
+    _hasPendingTileRequest = false;
 }
 
 void TerrainTileManager::_terrainDone()
@@ -230,20 +303,35 @@ void TerrainTileManager::_terrainDone()
 
     if (reply->error() != QGeoTiledMapReplyQGC::NoError) {
         qCWarning(TerrainTileManagerLog) << "Elevation tile fetching returned error:" << reply->errorString();
+        if (_retryPendingTileWithFallback()) {
+            return;
+        }
         _tileFailed();
         return;
     }
 
     if (responseBytes.isEmpty()) {
         qCWarning(TerrainTileManagerLog) << "Error in fetching elevation tile. Empty response.";
+        if (_retryPendingTileWithFallback()) {
+            return;
+        }
         _tileFailed();
         return;
     }
 
     qCDebug(TerrainTileManagerLog) << "Received some bytes of terrain data:" << responseBytes.size();
 
-    const QString hash = UrlFactory::getTileHash(UrlFactory::getProviderTypeFromQtMapId(spec.mapId()), spec.x(), spec.y(), spec.zoom());
-    _cacheTile(responseBytes, hash);
+    const QString actualHash = UrlFactory::getTileHash(UrlFactory::getProviderTypeFromQtMapId(spec.mapId()), spec.x(), spec.y(), spec.zoom());
+    _cacheTile(responseBytes, actualHash);
+
+    if (_hasPendingTileRequest) {
+        const QString requestedHash = _tileHashForCoordinate(_pendingTileRequest.requestedProviderName, _pendingTileRequest.coordinate);
+        if (!requestedHash.isEmpty() && (requestedHash != actualHash)) {
+            _cacheTile(responseBytes, requestedHash);
+        }
+    }
+
+    _clearPendingTileRequest();
 
     for (qsizetype i = _requestQueue.count() - 1; i >= 0; i--) {
         bool error;

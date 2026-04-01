@@ -46,9 +46,20 @@ private slots:
     void _terrainDone();
 
 private:
+    struct PendingTileRequestInfo_t {
+        QGeoCoordinate coordinate;
+        QString requestedProviderName;                 ///< Provider selected by the operator
+        QString actualProviderName;                    ///< Provider currently servicing the request
+        bool fallbackAttempted = false;                ///< Whether ArduPilot SRTM has already been tried
+    };
+
     /// Returns a list of individual coordinates along the requested path spaced according to the terrain tile value spacing
     static QList<QGeoCoordinate> _pathQueryToCoords(const QGeoCoordinate &fromCoord, const QGeoCoordinate &toCoord, double &distanceBetween, double &finalDistanceBetween);
     void _tileFailed();
+    bool _requestTileForCoordinate(const QString &providerName, const QString &requestedProviderName, const QGeoCoordinate &coordinate, bool fallbackAttempted);
+    bool _retryPendingTileWithFallback();
+    QString _tileHashForCoordinate(const QString &providerName, const QGeoCoordinate &coordinate) const;
+    void _clearPendingTileRequest();
     void _cacheTile(const QByteArray &data, const QString &hash);
     TerrainTile *_getCachedTile(const QString &hash);
 
@@ -67,4 +78,6 @@ private:
     QHash<QString, TerrainTile*> _tiles;
 
     QNetworkAccessManager *_networkManager = nullptr;
+    PendingTileRequestInfo_t _pendingTileRequest;
+    bool _hasPendingTileRequest = false;
 };

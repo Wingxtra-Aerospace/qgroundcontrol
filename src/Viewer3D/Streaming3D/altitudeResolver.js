@@ -8,8 +8,7 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
     const AltitudeSources = Object.freeze({
         unknown: "unknown",
-        amslTerrain: "amsl_terrain",
-        relativeTerrain: "relative_terrain",
+        reportedAgl: "reported_agl",
         relative: "relative",
         amslHome: "amsl_home",
         fallbackZero: "fallback_zero"
@@ -24,16 +23,13 @@
         const sourceInput = input || {};
         const altitudeAmsl = toFiniteNumber(sourceInput.altitudeAmsl);
         const altitudeRelative = toFiniteNumber(sourceInput.altitudeRelative);
+        const altitudeAboveTerrain = toFiniteNumber(sourceInput.altitudeAboveTerrain);
         const homeAltitudeAmsl = toFiniteNumber(sourceInput.homeAltitudeAmsl);
-        const terrainAltitudeAmsl = toFiniteNumber(sourceInput.terrainAltitudeAmsl);
-        const mismatchToleranceMeters = Number.isFinite(Number(sourceInput.mismatchToleranceMeters))
-            ? Math.max(0, Number(sourceInput.mismatchToleranceMeters))
-            : 20.0;
 
         const hasAmsl = Number.isFinite(altitudeAmsl);
         const hasRelative = Number.isFinite(altitudeRelative);
+        const hasReportedAgl = Number.isFinite(altitudeAboveTerrain);
         const hasHome = Number.isFinite(homeAltitudeAmsl);
-        const hasTerrain = Number.isFinite(terrainAltitudeAmsl);
 
         const amslFromRelative = (hasRelative && hasHome)
             ? (homeAltitudeAmsl + altitudeRelative)
@@ -50,32 +46,10 @@
         let aglMeters = Number.NaN;
         let source = AltitudeSources.unknown;
 
-        if (hasTerrain) {
-            const aglFromAmsl = Number.isFinite(resolvedAmsl)
-                ? (resolvedAmsl - terrainAltitudeAmsl)
-                : Number.NaN;
-            const aglFromRelative = Number.isFinite(amslFromRelative)
-                ? (amslFromRelative - terrainAltitudeAmsl)
-                : Number.NaN;
-
-            if (Number.isFinite(aglFromAmsl) && Number.isFinite(aglFromRelative)) {
-                if (Math.abs(aglFromAmsl - aglFromRelative) > mismatchToleranceMeters) {
-                    aglMeters = aglFromRelative;
-                    source = AltitudeSources.relativeTerrain;
-                } else {
-                    aglMeters = aglFromAmsl;
-                    source = hasAmsl ? AltitudeSources.amslTerrain : AltitudeSources.relativeTerrain;
-                }
-            } else if (Number.isFinite(aglFromRelative)) {
-                aglMeters = aglFromRelative;
-                source = AltitudeSources.relativeTerrain;
-            } else if (Number.isFinite(aglFromAmsl)) {
-                aglMeters = aglFromAmsl;
-                source = hasAmsl ? AltitudeSources.amslTerrain : AltitudeSources.relativeTerrain;
-            }
-        }
-
-        if (!Number.isFinite(aglMeters)) {
+        if (hasReportedAgl) {
+            aglMeters = altitudeAboveTerrain;
+            source = AltitudeSources.reportedAgl;
+        } else {
             if (hasRelative) {
                 aglMeters = altitudeRelative;
                 source = AltitudeSources.relative;
@@ -90,12 +64,22 @@
 
         aglMeters = Math.max(0.0, aglMeters);
 
+        const terrainAmslMeters = Number.isFinite(resolvedAmsl) && Number.isFinite(aglMeters)
+            ? (resolvedAmsl - aglMeters)
+            : (hasHome && Number.isFinite(resolvedRelative) && Number.isFinite(aglMeters)
+                ? ((homeAltitudeAmsl + resolvedRelative) - aglMeters)
+                : Number.NaN);
+        const terrainHomeDeltaMeters = Number.isFinite(terrainAmslMeters) && hasHome
+            ? (terrainAmslMeters - homeAltitudeAmsl)
+            : Number.NaN;
+
         return {
             aglMeters: aglMeters,
             amslMeters: Number.isFinite(resolvedAmsl) ? resolvedAmsl : Number.NaN,
             relativeMeters: Number.isFinite(resolvedRelative) ? resolvedRelative : Number.NaN,
             homeAmslMeters: hasHome ? homeAltitudeAmsl : Number.NaN,
-            terrainAmslMeters: hasTerrain ? terrainAltitudeAmsl : Number.NaN,
+            terrainAmslMeters: terrainAmslMeters,
+            terrainHomeDeltaMeters: terrainHomeDeltaMeters,
             source: source
         };
     }

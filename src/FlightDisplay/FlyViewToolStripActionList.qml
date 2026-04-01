@@ -7,7 +7,9 @@
  *
  ****************************************************************************/
 
+import QtQml
 import QtQml.Models
+import QtCore
 
 import QGroundControl
 import QGroundControl.Controls
@@ -16,6 +18,17 @@ ToolStripActionList {
     id: _root
 
     signal displayPreFlightChecklist
+
+    readonly property int _dispatchPayloadPwmWinch: 1
+    readonly property var _activeVehicle: QGroundControl.multiVehicleManager.activeVehicle
+    readonly property bool _vehicleSupportsDispatchWinch: _activeVehicle && _activeVehicle.apmFirmware && _activeVehicle.multiRotor
+    property var _dispatchPlannerSettings: Settings {
+        category:   "DispatchPlanner"
+        property int payloadMode: 0
+    }
+    property Component _winchDropPanel: Component {
+        FlyViewWinchControlPanel { }
+    }
 
     model: [
         ToolStripAction {
@@ -60,6 +73,14 @@ ToolStripActionList {
         GuidedActionLand { },
         GuidedActionRTL { },
         GuidedActionPause { },
+        ToolStripAction {
+            property int _dispatchPayloadMode: _root._dispatchPlannerSettings ? _root._dispatchPlannerSettings.payloadMode : 0
+            text:               qsTr("Winch")
+            iconSource:         "/res/Gripper.svg"
+            visible:            _root._vehicleSupportsDispatchWinch && _dispatchPayloadMode === _root._dispatchPayloadPwmWinch
+            enabled:            visible
+            dropPanelComponent: _root._winchDropPanel
+        },
         FlyViewAdditionalActionsButton { },
         GuidedActionGripper { }
     ]
