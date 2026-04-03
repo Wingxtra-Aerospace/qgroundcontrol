@@ -17,15 +17,38 @@
 #include "QGCFileDownload.h"
 #include "QGCLoggingCategory.h"
 #include "RadioComponentController.h"
+#include "Vehicle.h"
 #include "VehicleCameraControl.h"
 #include "VehicleComponent.h"
 
+#include <QtCore/QElapsedTimer>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QThread>
 
 QGC_LOGGING_CATEGORY(FirmwarePluginLog, "qgc.firmwareplugin.firmwareplugin")
 
 static const QString guided_mode_not_supported_by_vehicle = QObject::tr("Guided mode not supported by Vehicle.");
+
+namespace {
+
+struct ArmValidationState {
+    bool                                ackReceived = false;
+    bool                                armAccepted = false;
+    mavlink_command_ack_t               ack = {};
+    Vehicle::MavCmdResultFailureCode_t  failureCode = Vehicle::MavCmdResultCommandResultOnly;
+};
+
+void _armValidationAckHandler(void* resultHandlerData, int /*compId*/, const mavlink_command_ack_t& ack, Vehicle::MavCmdResultFailureCode_t failureCode)
+{
+    auto* const state = static_cast<ArmValidationState*>(resultHandlerData);
+    state->ackReceived = true;
+    state->ack = ack;
+    state->failureCode = failureCode;
+    state->armAccepted = (failureCode == Vehicle::MavCmdResultCommandResultOnly) &&
+                         ((ack.result == MAV_RESULT_ACCEPTED) || (ack.result == MAV_RESULT_IN_PROGRESS));
+}
+
+}
 
 FirmwarePlugin::FirmwarePlugin(QObject *parent)
     : QObject(parent)
@@ -248,22 +271,52 @@ bool FirmwarePlugin::_armVehicleAndValidate(Vehicle *vehicle) const
         return true;
     }
 
-    bool vehicleArmed = false;
+    ArmValidationState armValidationState;
+    Vehicle::MavCmdAckHandlerInfo_t ackHandlerInfo = {};
+    ackHandlerInfo.resultHandler = &_armValidationAckHandler;
+    ackHandlerInfo.resultHandlerData = &armValidationState;
 
-    // Only try arming the vehicle a single time. Doing retries on arming with a delay can lead to safety issues.
-    vehicle->setArmed(true, false /* showError */);
+    // Only try arming the vehicle a single time. We accept the arm COMMAND_ACK as the primary
+    // success signal and use the armed bit as a secondary confirmation. That avoids real vehicles
+    // missing guided takeoff because heartbeat telemetry lags behind the command acknowledgement.
+    vehicle->sendMavCommandWithHandler(&ackHandlerInfo,
+                                       vehicle->defaultComponentId(),
+                                       MAV_CMD_COMPONENT_ARM_DISARM,
+                                       1.0f);
 
-    // Wait 1500 msecs for vehicle to arm (waiting for the next heartbeat)
-    for (int i = 0; i < 15; i++) {
+    QElapsedTimer armWaitTimer;
+    QElapsedTimer ackAcceptedGraceTimer;
+    armWaitTimer.start();
+
+    while (armWaitTimer.elapsed() < 5000) {
         if (vehicle->armed()) {
-            vehicleArmed = true;
-            break;
+            return true;
         }
-        QThread::msleep(100);
+
+        if (armValidationState.armAccepted) {
+            if (!ackAcceptedGraceTimer.isValid()) {
+                ackAcceptedGraceTimer.start();
+            } else if (ackAcceptedGraceTimer.elapsed() >= 300) {
+                return true;
+            }
+        } else if (armValidationState.ackReceived) {
+            if (armValidationState.failureCode == Vehicle::MavCmdResultCommandResultOnly) {
+                Vehicle::showCommandAckError(armValidationState.ack);
+                return false;
+            }
+
+            if (armValidationState.failureCode == Vehicle::MavCmdResultFailureDuplicateCommand) {
+                return false;
+            }
+            // On a no-response failure we keep listening briefly for the armed state. The vehicle may
+            // have executed the arm command even if the ACK was lost on the link.
+        }
+
+        QThread::msleep(50);
         QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
     }
 
-    return vehicleArmed;
+    return vehicle->armed() || armValidationState.armAccepted;
 }
 
 bool FirmwarePlugin::_setFlightModeAndValidate(Vehicle *vehicle, const QString &flightMode) const
