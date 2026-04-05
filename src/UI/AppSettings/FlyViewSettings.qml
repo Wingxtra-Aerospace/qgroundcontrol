@@ -45,6 +45,7 @@ SettingsPage {
     property Fact   _viewer3DVehicleIconScale:              _viewer3DSettings.vehicleIconScale
     property Fact   _viewer3DTrailThicknessScale:           _viewer3DSettings.trailThicknessScale
     property Fact   _viewer3DMissionColorIntensity:         _viewer3DSettings.missionColorIntensity
+    property Fact   _viewer3DQualityMode:                   _viewer3DSettings.qualityMode
 
     QGCFileDialogController { id: fileController }
 
@@ -274,6 +275,14 @@ SettingsPage {
                 visible:            _viewer3DStreamingMapToken.visible
             }
 
+            LabelledFactComboBox {
+                Layout.fillWidth:   true
+                label:              qsTr("Quality Profile")
+                fact:               _viewer3DQualityMode
+                enabled:            _viewer3DEnabled.rawValue
+                visible:            _viewer3DQualityMode.visible
+            }
+
             LabelledFactTextField {
                 Layout.fillWidth:   true
                 label:              qsTr("Vehicle Altitude Bias (m)")
@@ -307,4 +316,5 @@ SettingsPage {
             }
         }
     }
+
 }

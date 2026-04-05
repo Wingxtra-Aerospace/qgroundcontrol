@@ -44,6 +44,7 @@ Item {
     property bool _streamingCloseSyncPending: false
     property bool _streamingNeedsMapSyncOnOpen: true
     property var _streamingLastClosedMapState: null
+    property bool _updatingZoomFrom3D: false
 
     PipState {
         id: _pipState
@@ -409,8 +410,9 @@ Item {
         }
     }
 
-    visible: isOpen
+    visible: _viewer3DEnabled && _streaming3DEnabled && (streaming3DLoader.active || isOpen)
     enabled: isOpen
+    opacity: isOpen ? 1 : 0
 
     // If user disables 3D in Settings while open, close everything cleanly
     on_Viewer3DEnabledChanged: {
@@ -467,6 +469,7 @@ Item {
         id: streaming3DLoader
         anchors.fill: parent
         active: false
+        asynchronous: true
         source: "Viewer3DStreaming.qml"
 
         onStatusChanged: {
@@ -507,6 +510,10 @@ Item {
             QGroundControl.flightMapZoom = clampedZoom
         }
 
+        if (_updatingZoomFrom3D) {
+            return
+        }
+
         _pushZoomToStreaming3D()
     }
 
@@ -529,7 +536,9 @@ Item {
 
             const polledZoom = viewer3DBody._clampZoom(Number(mapViewState.zoom))
             if (Math.abs(Number(viewer3DBody.zoomLevel) - polledZoom) > 1e-4) {
+                viewer3DBody._updatingZoomFrom3D = true
                 viewer3DBody.zoomLevel = polledZoom
+                viewer3DBody._updatingZoomFrom3D = false
             }
         }
     }

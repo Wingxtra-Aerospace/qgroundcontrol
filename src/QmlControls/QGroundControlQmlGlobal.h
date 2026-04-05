@@ -31,7 +31,6 @@ class SettingsManager;
 class VideoManager;
 class UTMSPManager;
 class AirLinkManager;
-
 Q_MOC_INCLUDE("ADSBVehicleManager.h")
 Q_MOC_INCLUDE("FactGroup.h")
 Q_MOC_INCLUDE("LinkManager.h")
@@ -49,7 +48,6 @@ Q_MOC_INCLUDE("UTMSPManager.h")
 #ifndef QGC_AIRLINK_DISABLED
 Q_MOC_INCLUDE("AirLinkManager.h")
 #endif
-
 class QGroundControlQmlGlobal : public QObject
 {
     Q_OBJECT

@@ -45,6 +45,7 @@
     let mapInitializing = false;
     let streamingConfig = {
         token: "",
+        qualityMode: 1,
         vehicleIconScale: 1.0,
         trailThicknessScale: 1.0,
         missionColorIntensity: 1.0
@@ -87,14 +88,19 @@
     let lastFrameTimestampMs = 0;
     let smoothedFrameIntervalMs = 1000 / 42.0;
     let lastMissionLabelLayoutMs = 0;
+    let repaintScheduled = false;
+    let lastFollowCameraUpdateMs = 0;
+    let lastAutoPanCameraUpdateMs = 0;
+    let buildingLayersVisible = null;
+    let lastVehicleDomOverlayUpdateMs = 0;
 
     const MIN_MAP_ZOOM = 2.0;
     const MAX_MAP_ZOOM = 20.0;
     const DEFAULT_PITCH_DEGREES = 65.0;
     const DEFAULT_BEARING_DEGREES = 0.0;
     const DEFAULT_STYLE_URL = "mapbox://styles/mapbox/standard-satellite";
-    const WHEEL_ZOOM_RATE = 1 / 1200;
-    const TRACKPAD_ZOOM_RATE = 1 / 230;
+    const WHEEL_ZOOM_RATE = 1 / 2350;
+    const TRACKPAD_ZOOM_RATE = 1 / 440;
     // Delay before follow mode re-centers after the last manual camera interaction.
     // Keep this short so manual override feels responsive without a long dead period.
     const FOLLOW_USER_PAN_HOLDOFF_MS = 2000;
@@ -104,13 +110,17 @@
     const AUTO_PAN_VIEWPORT_MARGIN_PX = 48;
     const AUTO_PAN_CENTER_DEADBAND_X_RATIO = 0.14;
     const AUTO_PAN_CENTER_DEADBAND_Y_RATIO = 0.12;
+    const FOLLOW_CAMERA_UPDATE_INTERVAL_MS = 220;
+    const AUTO_PAN_CAMERA_UPDATE_INTERVAL_MS = 280;
+    const FOLLOW_VIEWPORT_MARGIN_PX = 20;
     // Ignore move/moveend events caused by programmatic recenter operations.
     const PROGRAMMATIC_MOVE_EVENT_SUPPRESS_MS = 180;
     const PROGRAMMATIC_EASE_MOVE_EVENT_SUPPRESS_MS = 620;
-    const PAN_MAX_SPEED = 760;
-    const PAN_DECELERATION = 9800;
-    const ROTATE_MAX_SPEED = 210;
-    const ROTATE_DECELERATION = 4800;
+    const PAN_MAX_SPEED = 500;
+    const PAN_DECELERATION = 14200;
+    const ROTATE_MAX_SPEED = 82;
+    const ROTATE_DECELERATION = 13600;
+    const EXPLICIT_ZOOM_EASE_DURATION_MS = 260;
     // Keep terrain scale physically correct so mission altitude geometry remains true-to-meters.
     const TERRAIN_EXAGGERATION = 1.0;
     const ENABLE_ATMOSPHERIC_FOG = false;
@@ -125,6 +135,9 @@
     const BUILDING_GROWTH_START_ZOOM = 14.6;
     const BUILDING_GROWTH_END_ZOOM = 16.0;
     const BUILDING_GROWTH_CURVE = 1.6;
+    const QUALITY_MODE_PERFORMANCE = 0;
+    const QUALITY_MODE_BALANCED = 1;
+    const QUALITY_MODE_QUALITY = 2;
     const MISSING_TOKEN_MESSAGE = "Mapbox token is required for streamed 3D mode.";
     const DEFAULT_VEHICLE_ICON_SOURCE = "/qmlimages/vehicleArrowOpaque.svg";
     const DEFAULT_VEHICLE_ICON_COLOR = "#FFFFFF";
@@ -247,6 +260,30 @@
         return Date.now();
     }
 
+    function requestSceneRepaint() {
+        if (!map || !mapLoaded || typeof map.triggerRepaint !== "function") {
+            return false;
+        }
+        if (repaintScheduled) {
+            return false;
+        }
+
+        repaintScheduled = true;
+        const flushRepaint = function () {
+            repaintScheduled = false;
+            if (map && mapLoaded && typeof map.triggerRepaint === "function") {
+                map.triggerRepaint();
+            }
+        };
+
+        if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+            window.requestAnimationFrame(flushRepaint);
+        } else {
+            setTimeout(flushRepaint, 0);
+        }
+        return true;
+    }
+
     function updateFrameTimingSample(sampleTimestampMs) {
         const sampleMs = Number(sampleTimestampMs);
         if (!Number.isFinite(sampleMs)) {
@@ -297,6 +334,7 @@
     function adaptiveTrailSamplingConfig() {
         const fps = estimatedRenderFps();
         const zoom = currentMapZoomLevel();
+        const qualityProfile = currentQualityProfile();
 
         let horizontalStepMeters = VEHICLE_TRAIL_MIN_HORIZONTAL_STEP_METERS;
         let verticalStepMeters = VEHICLE_TRAIL_MIN_VERTICAL_STEP_METERS;
@@ -327,6 +365,13 @@
             maxPoints = Math.round(maxPoints * 0.72);
         }
 
+        const pointDensityScale = isSceneInMotion()
+            ? qualityProfile.trailPointDensityScaleMoving
+            : qualityProfile.trailPointDensityScaleStatic;
+        horizontalStepMeters *= pointDensityScale;
+        verticalStepMeters *= Math.max(1.0, pointDensityScale * 0.92);
+        maxPoints = Math.round(maxPoints / Math.max(0.75, pointDensityScale));
+
         return {
             horizontalStepMeters: Math.max(VEHICLE_TRAIL_MIN_HORIZONTAL_STEP_METERS, horizontalStepMeters),
             verticalStepMeters: Math.max(VEHICLE_TRAIL_MIN_VERTICAL_STEP_METERS, verticalStepMeters),
@@ -337,6 +382,7 @@
     function adaptiveTrailRefreshIntervalMs() {
         const fps = estimatedRenderFps();
         const zoom = currentMapZoomLevel();
+        const qualityProfile = currentQualityProfile();
         let refreshIntervalMs = VEHICLE_TRAIL_GEOMETRY_REFRESH_INTERVAL_MS;
 
         if (fps < 30.0) {
@@ -354,6 +400,10 @@
         } else if (zoom > 15.0 && fps >= 28.0) {
             refreshIntervalMs *= 0.9;
         }
+
+        refreshIntervalMs *= isSceneInMotion()
+            ? qualityProfile.trailRefreshScaleMoving
+            : qualityProfile.trailRefreshScaleStatic;
 
         return clampValue(
             Math.round(refreshIntervalMs),
@@ -593,10 +643,71 @@
         return clampValue(numericValue, minValue, maxValue);
     }
 
+    function normalizeQualityMode(value) {
+        const numericValue = Math.round(Number(value));
+        if (!Number.isFinite(numericValue)) {
+            return QUALITY_MODE_BALANCED;
+        }
+        return clampValue(numericValue, QUALITY_MODE_PERFORMANCE, QUALITY_MODE_QUALITY);
+    }
+
+    function currentQualityProfile() {
+        switch (normalizeQualityMode(streamingConfig ? streamingConfig.qualityMode : QUALITY_MODE_BALANCED)) {
+        case QUALITY_MODE_PERFORMANCE:
+            return {
+                followCameraIntervalMs: 320,
+                autoPanCameraIntervalMs: 400,
+                followViewportMarginPx: 80,
+                autoPanViewportMarginPx: 96,
+                movingOverlayUpdateIntervalMs: 280,
+                staticOverlayUpdateIntervalMs: 120,
+                showTelemetryDuringMotion: false,
+                trailRefreshScaleMoving: 1.45,
+                trailRefreshScaleStatic: 1.18,
+                trailPointDensityScaleMoving: 1.45,
+                trailPointDensityScaleStatic: 1.15
+            };
+        case QUALITY_MODE_QUALITY:
+            return {
+                followCameraIntervalMs: 180,
+                autoPanCameraIntervalMs: 240,
+                followViewportMarginPx: 28,
+                autoPanViewportMarginPx: 42,
+                movingOverlayUpdateIntervalMs: 120,
+                staticOverlayUpdateIntervalMs: 70,
+                showTelemetryDuringMotion: true,
+                trailRefreshScaleMoving: 0.92,
+                trailRefreshScaleStatic: 0.88,
+                trailPointDensityScaleMoving: 0.90,
+                trailPointDensityScaleStatic: 0.82
+            };
+        case QUALITY_MODE_BALANCED:
+        default:
+            return {
+                followCameraIntervalMs: 240,
+                autoPanCameraIntervalMs: 300,
+                followViewportMarginPx: 52,
+                autoPanViewportMarginPx: 64,
+                movingOverlayUpdateIntervalMs: 180,
+                staticOverlayUpdateIntervalMs: 90,
+                showTelemetryDuringMotion: false,
+                trailRefreshScaleMoving: 1.22,
+                trailRefreshScaleStatic: 1.0,
+                trailPointDensityScaleMoving: 1.18,
+                trailPointDensityScaleStatic: 1.0
+            };
+        }
+    }
+
+    function isSceneInMotion() {
+        return !!(map && typeof map.isMoving === "function" && map.isMoving());
+    }
+
     function normalizeConfig(config) {
         const tokenValue = config && config.token !== undefined && config.token !== null
             ? String(config.token).trim()
             : "";
+        const qualityMode = normalizeQualityMode(config ? config.qualityMode : QUALITY_MODE_BALANCED);
         const vehicleIconScale = clampRatio(
             config ? config.vehicleIconScale : Number.NaN,
             1.0,
@@ -618,6 +729,7 @@
 
         return {
             token: tokenValue,
+            qualityMode: qualityMode,
             vehicleIconScale: vehicleIconScale,
             trailThicknessScale: trailThicknessScale,
             missionColorIntensity: missionColorIntensity
@@ -1001,7 +1113,8 @@
                 id: String(centerRequest),
                 latitude: Number.NaN,
                 longitude: Number.NaN,
-                animate: true
+                animate: true,
+                durationMs: Number.NaN
             };
         }
 
@@ -1011,12 +1124,16 @@
         const latitude = Number(centerRequest.latitude);
         const longitude = Number(centerRequest.longitude);
         const animate = centerRequest.animate === false ? false : true;
+        const durationMs = Number(centerRequest.durationMs);
 
         return {
             id: id,
             latitude: Number.isFinite(latitude) ? clampLatitude(latitude) : Number.NaN,
             longitude: Number.isFinite(longitude) ? normalizeLongitude(longitude) : Number.NaN,
-            animate: animate
+            animate: animate,
+            durationMs: Number.isFinite(durationMs) && durationMs >= 0
+                ? durationMs
+                : Number.NaN
         };
     }
 
@@ -1037,7 +1154,7 @@
         return null;
     }
 
-    function centerMapOnCoordinate(latitude, longitude, animate) {
+    function centerMapOnCoordinate(latitude, longitude, animate, durationMs) {
         if (!map || !mapLoaded) {
             return false;
         }
@@ -1069,7 +1186,8 @@
                     zoom: targetOptions.zoom,
                     pitch: targetOptions.pitch,
                     bearing: targetOptions.bearing,
-                    duration: 420,
+                    duration: Number.isFinite(durationMs) ? Math.max(0, Math.round(durationMs)) : 420,
+                    easing: function (t) { return t; },
                     essential: true
                 });
             } else {
@@ -1079,7 +1197,7 @@
             isApplyingExternalMapView = false;
         }
 
-        map.triggerRepaint();
+        requestSceneRepaint();
         return true;
     }
 
@@ -1131,7 +1249,8 @@
         const centered = centerMapOnCoordinate(
             focusLatitude,
             focusLongitude,
-            normalizedRequest.animate === true
+            normalizedRequest.animate === true,
+            normalizedRequest.durationMs
         );
         if (centered) {
             pendingCenterOnVehicleRequest = null;
@@ -1201,6 +1320,45 @@
         const maxCenterOffsetY = Math.max(28, canvasHeight * AUTO_PAN_CENTER_DEADBAND_Y_RATIO);
         return Math.abs(x - centerX) <= maxCenterOffsetX &&
             Math.abs(y - centerY) <= maxCenterOffsetY;
+    }
+
+    function isAutomaticCameraControlSuppressed(suppressUntilMs) {
+        const nowMs = Date.now();
+        if (Number.isFinite(Number(suppressUntilMs)) && nowMs < Number(suppressUntilMs)) {
+            return true;
+        }
+        if (map && typeof map.isMoving === "function" && map.isMoving()) {
+            return true;
+        }
+        return false;
+    }
+
+    function shouldRefreshFollowCamera(nowMs, vehicleState) {
+        if (!vehicleState) {
+            return false;
+        }
+        const qualityProfile = currentQualityProfile();
+        if (isAutomaticCameraControlSuppressed(followTrackingSuppressUntilMs)) {
+            return false;
+        }
+        if ((nowMs - lastFollowCameraUpdateMs) < qualityProfile.followCameraIntervalMs) {
+            return false;
+        }
+        return !isVehicleStateWithinViewport(vehicleState, qualityProfile.followViewportMarginPx);
+    }
+
+    function shouldRefreshAutoPanCamera(nowMs, vehicleState) {
+        if (!vehicleState) {
+            return false;
+        }
+        const qualityProfile = currentQualityProfile();
+        if (isAutomaticCameraControlSuppressed(autoPanTrackingSuppressUntilMs)) {
+            return false;
+        }
+        if ((nowMs - lastAutoPanCameraUpdateMs) < qualityProfile.autoPanCameraIntervalMs) {
+            return false;
+        }
+        return !isVehicleStateWithinViewport(vehicleState, qualityProfile.autoPanViewportMarginPx);
     }
 
     function resolveVehicleAltitudeMetrics(normalizedVehicleState) {
@@ -1816,7 +1974,7 @@
         setMarkerCollectionVisibility(missionDirectionMarkers, showMissionOverlays);
         applyBaseMapDeclutterState();
         if (map && mapLoaded) {
-            map.triggerRepaint();
+            requestSceneRepaint();
         }
     }
 
@@ -1926,6 +2084,8 @@
             Math.abs(Number(normalizedConfig.trailThicknessScale) - Number(previousConfig.trailThicknessScale)) > 1e-4;
         const missionColorIntensityChanged =
             Math.abs(Number(normalizedConfig.missionColorIntensity) - Number(previousConfig.missionColorIntensity)) > 1e-4;
+        const qualityModeChanged =
+            normalizeQualityMode(normalizedConfig.qualityMode) !== normalizeQualityMode(previousConfig.qualityMode);
 
         streamingConfig = normalizedConfig;
 
@@ -1972,7 +2132,7 @@
             }
         }
 
-        if (trailThicknessScaleChanged) {
+        if (trailThicknessScaleChanged || qualityModeChanged) {
             const missionsPayload = Array.isArray(window.__qgcMissionsData)
                 ? window.__qgcMissionsData
                 : (pendingMissionData || (window.__qgcMissionData ? [window.__qgcMissionData] : []));
@@ -1983,8 +2143,12 @@
             }
         }
 
-        if (missionColorIntensityChanged || trailThicknessScaleChanged || vehicleIconScaleChanged) {
-            map.triggerRepaint();
+        if (qualityModeChanged) {
+            lastVehicleDomOverlayUpdateMs = 0;
+        }
+
+        if (missionColorIntensityChanged || trailThicknessScaleChanged || vehicleIconScaleChanged || qualityModeChanged) {
+            requestSceneRepaint();
         }
     }
 
@@ -2185,6 +2349,42 @@
                 console.warn("fog setup skipped:", fogError);
             }
         }
+
+        buildingLayersVisible = true;
+        requestSceneRepaint();
+    }
+
+    function setLayerVisibilityIfPresent(layerId, visible) {
+        if (!map || !mapLoaded || !layerId || !map.getLayer(layerId)) {
+            return false;
+        }
+
+        const targetVisibility = visible ? "visible" : "none";
+        try {
+            if (map.getLayoutProperty(layerId, "visibility") !== targetVisibility) {
+                map.setLayoutProperty(layerId, "visibility", targetVisibility);
+            }
+            return true;
+        } catch (visibilityError) {
+            console.warn("[Streaming3D] layer visibility update failed:", layerId, visibilityError);
+            return false;
+        }
+    }
+
+    function applyBuildingVisibility(force) {
+        if (!map || !mapLoaded) {
+            return false;
+        }
+
+        if (buildingLayersVisible === true && force !== true) {
+            return false;
+        }
+
+        buildingLayersVisible = true;
+        setLayerVisibilityIfPresent(BUILDING_BASE_OUTLINE_LAYER_ID, true);
+        setLayerVisibilityIfPresent("qgc-3d-buildings", true);
+        requestSceneRepaint();
+        return true;
     }
 
     function logGlRendererInfo() {
@@ -2228,7 +2428,11 @@
         // Tune interaction inertia for desktop mouse usage in QWebEngine.
         try {
             if (map.scrollZoom && typeof map.scrollZoom.enable === "function") {
-                map.scrollZoom.enable({ around: "center" });
+                try {
+                    map.scrollZoom.enable({ around: "center" });
+                } catch (scrollZoomCenterError) {
+                    map.scrollZoom.enable();
+                }
             }
             if (map.scrollZoom && typeof map.scrollZoom.setWheelZoomRate === "function") {
                 map.scrollZoom.setWheelZoomRate(WHEEL_ZOOM_RATE);
@@ -2243,8 +2447,8 @@
         try {
             if (map.dragPan && typeof map.dragPan.enable === "function") {
                 map.dragPan.enable({
-                    linearity: 0.10,
-                    easing: function (t) { return t; },
+                    linearity: 0.075,
+                    easing: function (t) { return t * t * (3.0 - (2.0 * t)); },
                     maxSpeed: PAN_MAX_SPEED,
                     deceleration: PAN_DECELERATION
                 });
@@ -2256,14 +2460,25 @@
         try {
             if (map.dragRotate && typeof map.dragRotate.enable === "function") {
                 map.dragRotate.enable({
-                    linearity: 0.10,
-                    easing: function (t) { return t; },
+                    linearity: 0.07,
+                    easing: function (t) { return t * t * (3.0 - (2.0 * t)); },
                     maxSpeed: ROTATE_MAX_SPEED,
                     deceleration: ROTATE_DECELERATION
                 });
             }
         } catch (rotateTuningError) {
             console.warn("drag rotate tuning skipped:", rotateTuningError);
+        }
+
+        try {
+            if (typeof map.setBearing === "function" && Math.abs(Number(map.getBearing ? map.getBearing() : 0)) < 0.01) {
+                map.setBearing(0);
+            }
+            if (typeof map.setPitch === "function" && Number.isFinite(Number(map.getPitch ? map.getPitch() : Number.NaN))) {
+                map.setPitch(Math.max(38, Math.min(75, Number(map.getPitch()))));
+            }
+        } catch (cameraConstraintError) {
+            console.warn("camera constraint tuning skipped:", cameraConstraintError);
         }
     }
 
@@ -2313,7 +2528,12 @@
             return;
         }
         const numberText = vehicleNumberTextFromId(vehicleId);
-        numberElement.textContent = numberText;
+        if (!numberElement.dataset || numberElement.dataset.numberText !== numberText) {
+            numberElement.textContent = numberText;
+            if (numberElement.dataset) {
+                numberElement.dataset.numberText = numberText;
+            }
+        }
         numberElement.style.display = numberText.length > 0 ? "flex" : "none";
     }
 
@@ -2363,6 +2583,21 @@
             "HOME AMSL " + formatTelemetryMeters(altitudeMetrics.homeAmslMeters, 1);
     }
 
+    function shouldRefreshVehicleDomOverlays(nowMs) {
+        const qualityProfile = currentQualityProfile();
+        const refreshIntervalMs = isSceneInMotion()
+            ? qualityProfile.movingOverlayUpdateIntervalMs
+            : qualityProfile.staticOverlayUpdateIntervalMs;
+
+        if (!Number.isFinite(lastVehicleDomOverlayUpdateMs) ||
+                (nowMs - lastVehicleDomOverlayUpdateMs) >= refreshIntervalMs) {
+            lastVehicleDomOverlayUpdateMs = nowMs;
+            return true;
+        }
+
+        return false;
+    }
+
     function createVehicleTelemetryElement(vehicleId) {
         const telemetryElement = document.createElement("div");
         telemetryElement.className = "qgc-vehicle-telemetry-label";
@@ -2378,7 +2613,12 @@
         }
 
         const telemetryText = vehicleTelemetryTextFromState(normalizedVehicleState, precomputedAltitudeMetrics);
-        telemetryElement.textContent = telemetryText;
+        if (!telemetryElement.dataset || telemetryElement.dataset.telemetryText !== telemetryText) {
+            telemetryElement.textContent = telemetryText;
+            if (telemetryElement.dataset) {
+                telemetryElement.dataset.telemetryText = telemetryText;
+            }
+        }
         telemetryElement.style.display = (vehicleTelemetryOverlayEnabled === true && telemetryText.length > 0)
             ? "flex"
             : "none";
@@ -2711,7 +2951,7 @@
         return marker;
     }
 
-    function applySingleVehicleState(normalizedVehicleState, telemetryVehicleState) {
+    function applySingleVehicleState(normalizedVehicleState, telemetryVehicleState, refreshDomOverlays) {
         if (!normalizedVehicleState) {
             return false;
         }
@@ -2746,37 +2986,41 @@
         }
 
         if (numberMarker) {
-            updateVehicleNumberElement(
-                numberMarker.getElement ? numberMarker.getElement() : null,
-                vehicleId
-            );
-            if (typeof numberMarker.setOffset === "function") {
-                numberMarker.setOffset([0, -effectiveVehicleNumberOffsetPx()]);
-            }
-            numberMarker.setLngLat([telemetryState.longitude, telemetryState.latitude]);
-            if (typeof numberMarker.setAltitude === "function") {
-                numberMarker.setAltitude(visualAltitudeAboveSurface);
-            }
-            if (!numberMarker._map) {
-                numberMarker.addTo(map);
+            if (refreshDomOverlays === true || !numberMarker._map) {
+                updateVehicleNumberElement(
+                    numberMarker.getElement ? numberMarker.getElement() : null,
+                    vehicleId
+                );
+                if (typeof numberMarker.setOffset === "function") {
+                    numberMarker.setOffset([0, -effectiveVehicleNumberOffsetPx()]);
+                }
+                numberMarker.setLngLat([telemetryState.longitude, telemetryState.latitude]);
+                if (typeof numberMarker.setAltitude === "function") {
+                    numberMarker.setAltitude(visualAltitudeAboveSurface);
+                }
+                if (!numberMarker._map) {
+                    numberMarker.addTo(map);
+                }
             }
         }
 
         if (telemetryMarker) {
-            updateVehicleTelemetryElement(
-                telemetryMarker.getElement ? telemetryMarker.getElement() : null,
-                telemetryState,
-                altitudeMetrics
-            );
-            if (typeof telemetryMarker.setOffset === "function") {
-                telemetryMarker.setOffset([0, -effectiveVehicleTelemetryOffsetPx()]);
-            }
-            telemetryMarker.setLngLat([telemetryState.longitude, telemetryState.latitude]);
-            if (typeof telemetryMarker.setAltitude === "function") {
-                telemetryMarker.setAltitude(visualAltitudeAboveSurface);
-            }
-            if (!telemetryMarker._map) {
-                telemetryMarker.addTo(map);
+            if (refreshDomOverlays === true || !telemetryMarker._map) {
+                updateVehicleTelemetryElement(
+                    telemetryMarker.getElement ? telemetryMarker.getElement() : null,
+                    telemetryState,
+                    altitudeMetrics
+                );
+                if (typeof telemetryMarker.setOffset === "function") {
+                    telemetryMarker.setOffset([0, -effectiveVehicleTelemetryOffsetPx()]);
+                }
+                telemetryMarker.setLngLat([telemetryState.longitude, telemetryState.latitude]);
+                if (typeof telemetryMarker.setAltitude === "function") {
+                    telemetryMarker.setAltitude(visualAltitudeAboveSurface);
+                }
+                if (!telemetryMarker._map) {
+                    telemetryMarker.addTo(map);
+                }
             }
         } else {
             removeVehicleTelemetryMarkerById(vehicleId);
@@ -2847,11 +3091,12 @@
 
         const activeIds = new Set();
         const nowMs = Date.now();
+        const refreshDomOverlays = shouldRefreshVehicleDomOverlays(nowMs);
         for (const normalizedState of normalizedStates) {
             const vehicleId = normalizedState.id || "active";
             activeIds.add(vehicleId);
             const telemetryState = telemetryStateById.get(vehicleId) || normalizedState;
-            applySingleVehicleState(normalizedState, telemetryState);
+            applySingleVehicleState(normalizedState, telemetryState, refreshDomOverlays);
             recordVehicleTrailSample(telemetryState, nowMs);
         }
 
@@ -2898,30 +3143,30 @@
         if (pendingCenterOnVehicleRequest) {
             centerOnVehicle(pendingCenterOnVehicleRequest);
         } else if (followVehicleEnabled === true && normalizedStates.length > 0) {
-            if (Date.now() < followTrackingSuppressUntilMs) {
-                map.triggerRepaint();
-                return true;
-            }
             const followState = findVehicleStateById(normalizedStates, followVehicleId);
             const fallbackState = followState || normalizedStates[0];
-            centerOnVehicle({
-                id: fallbackState && fallbackState.id ? String(fallbackState.id) : "",
-                animate: false
-            });
-        } else if (autoPanEnabled === true && normalizedStates.length > 0) {
-            if (Date.now() < autoPanTrackingSuppressUntilMs) {
-                map.triggerRepaint();
-                return true;
+            if (shouldRefreshFollowCamera(nowMs, fallbackState)) {
+                const qualityProfile = currentQualityProfile();
+                lastFollowCameraUpdateMs = nowMs;
+                centerOnVehicle({
+                    id: fallbackState && fallbackState.id ? String(fallbackState.id) : "",
+                    animate: true,
+                    durationMs: qualityProfile.followCameraIntervalMs
+                });
             }
+        } else if (autoPanEnabled === true && normalizedStates.length > 0) {
             const autoPanState = findVehicleStateById(normalizedStates, followVehicleId) || normalizedStates[0];
-            if (autoPanState && !isVehicleStateWithinViewport(autoPanState, AUTO_PAN_VIEWPORT_MARGIN_PX)) {
+            if (shouldRefreshAutoPanCamera(nowMs, autoPanState)) {
+                const qualityProfile = currentQualityProfile();
+                lastAutoPanCameraUpdateMs = nowMs;
                 centerOnVehicle({
                     id: autoPanState.id ? String(autoPanState.id) : "",
-                    animate: false
+                    animate: true,
+                    durationMs: qualityProfile.autoPanCameraIntervalMs
                 });
             }
         }
-        map.triggerRepaint();
+        requestSceneRepaint();
         return true;
     }
 
@@ -2929,6 +3174,7 @@
         followVehicleEnabled = (enabled === true);
         followTrackingSuppressUntilMs = 0;
         autoPanTrackingSuppressUntilMs = 0;
+        lastFollowCameraUpdateMs = 0;
 
         if (!followVehicleEnabled) {
             return true;
@@ -2947,6 +3193,7 @@
 
         const followState = findVehicleStateById(normalizedStates, followVehicleId);
         const fallbackState = followState || normalizedStates[0];
+        lastFollowCameraUpdateMs = Date.now();
         return centerOnVehicle({
             id: fallbackState && fallbackState.id ? String(fallbackState.id) : "",
             animate: false
@@ -2956,6 +3203,7 @@
     function setAutoPanEnabled(enabled) {
         autoPanEnabled = (enabled === true);
         autoPanTrackingSuppressUntilMs = 0;
+        lastAutoPanCameraUpdateMs = 0;
 
         if (!autoPanEnabled || followVehicleEnabled === true) {
             return true;
@@ -2980,6 +3228,7 @@
             return true;
         }
 
+        lastAutoPanCameraUpdateMs = Date.now();
         return centerOnVehicle({
             id: autoPanState.id ? String(autoPanState.id) : "",
             animate: false
@@ -3005,7 +3254,7 @@
             (window.__qgcVehicleState ? [window.__qgcVehicleState] : [])
         );
         if (map) {
-            map.triggerRepaint();
+            requestSceneRepaint();
         }
         return true;
     }
@@ -4266,7 +4515,7 @@
         removeMissionDebugLayer();
         removeMissionDirectionLayer();
         pendingMissionData = null;
-        map.triggerRepaint();
+        requestSceneRepaint();
     }
 
     function clearMissionGeometryAndOverlays() {
@@ -4294,7 +4543,7 @@
             currentOrigin
         );
         refreshVehicleTrailsInLayer();
-        map.triggerRepaint();
+        requestSceneRepaint();
     }
 
     function applyMissionsData(missionsData) {
@@ -4329,7 +4578,7 @@
         updateMissionDebugLayer(geometry.debugLabels);
         removeMissionDirectionLayer();
         pendingMissionData = null;
-        map.triggerRepaint();
+        requestSceneRepaint();
         return true;
     }
 
@@ -4424,7 +4673,7 @@
 
         pendingMapViewState = null;
         hasUserInteractedSinceExternalSync = false;
-        map.triggerRepaint();
+        requestSceneRepaint();
         return true;
     }
 
@@ -4521,6 +4770,7 @@
 
         map.on("moveend", function () {
             onManualInteraction(true, false);
+            lastVehicleDomOverlayUpdateMs = 0;
         });
     }
 
@@ -4546,7 +4796,61 @@
         }
 
         map.resize();
-        map.triggerRepaint();
+        applyBuildingVisibility(true);
+        requestSceneRepaint();
+    };
+
+    window.__qgcWarmScene = function () {
+        if (!map) {
+            return false;
+        }
+
+        map.resize();
+        requestSceneRepaint();
+        return true;
+    };
+
+    window.__qgcSetZoomLevel = function (zoomValue) {
+        const targetZoom = clampZoomLevel(Number(zoomValue));
+        if (!map || !mapLoaded || !Number.isFinite(targetZoom)) {
+            return false;
+        }
+
+        const center = map.getCenter();
+        if (!center || !Number.isFinite(Number(center.lat)) || !Number.isFinite(Number(center.lng))) {
+            return false;
+        }
+
+        const pitch = Number.isFinite(map.getPitch()) ? map.getPitch() : DEFAULT_PITCH_DEGREES;
+        const bearing = Number.isFinite(map.getBearing()) ? map.getBearing() : DEFAULT_BEARING_DEGREES;
+
+        suppressInteractionTrackingTemporarily(PROGRAMMATIC_EASE_MOVE_EVENT_SUPPRESS_MS);
+        isApplyingExternalMapView = true;
+        try {
+            if (typeof map.easeTo === "function") {
+                map.easeTo({
+                    center: [Number(center.lng), Number(center.lat)],
+                    zoom: targetZoom,
+                    pitch: pitch,
+                    bearing: bearing,
+                    duration: EXPLICIT_ZOOM_EASE_DURATION_MS,
+                    easing: function (t) { return 1.0 - Math.pow(1.0 - t, 1.15); },
+                    essential: true
+                });
+            } else {
+                map.jumpTo({
+                    center: [Number(center.lng), Number(center.lat)],
+                    zoom: targetZoom,
+                    pitch: pitch,
+                    bearing: bearing
+                });
+            }
+        } finally {
+            isApplyingExternalMapView = false;
+        }
+
+        requestSceneRepaint();
+        return true;
     };
 
     window.__qgcSetMapViewState = function (mapViewState) {
@@ -4706,6 +5010,7 @@
                 zoom: initialMapViewState.zoom,
                 pitch: DEFAULT_PITCH_DEGREES,
                 bearing: DEFAULT_BEARING_DEGREES,
+                bearingSnap: 0,
                 projection: "mercator",
                 minZoom: MIN_MAP_ZOOM,
                 maxZoom: MAX_MAP_ZOOM,
@@ -4714,7 +5019,10 @@
                 attributionControl: false,
                 hash: false,
                 fadeDuration: 120,
-                renderWorldCopies: false
+                renderWorldCopies: false,
+                performanceMetricsCollection: false,
+                minTileCacheSize: 256,
+                maxTileCacheSize: 1024
             });
 
             map.on("render", function (event) {

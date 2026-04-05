@@ -27,4 +27,5 @@ public:
     DEFINE_SETTINGFACT(vehicleIconScale)
     DEFINE_SETTINGFACT(trailThicknessScale)
     DEFINE_SETTINGFACT(missionColorIntensity)
+    DEFINE_SETTINGFACT(qualityMode)
 };

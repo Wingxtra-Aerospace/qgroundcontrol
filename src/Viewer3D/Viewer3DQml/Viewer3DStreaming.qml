@@ -18,6 +18,7 @@ Item {
     property var _vehicleIconScaleFact: _viewer3DSettings ? _viewer3DSettings.vehicleIconScale : null
     property var _trailThicknessScaleFact: _viewer3DSettings ? _viewer3DSettings.trailThicknessScale : null
     property var _missionColorIntensityFact: _viewer3DSettings ? _viewer3DSettings.missionColorIntensity : null
+    property var _qualityModeFact: _viewer3DSettings ? _viewer3DSettings.qualityMode : null
     property var _missionVisualItems: missionController ? missionController.visualItems : null
     property var _multiVehicleManager: QGroundControl.multiVehicleManager
     property var _vehiclesModel: _multiVehicleManager ? _multiVehicleManager.vehicles : null
@@ -28,6 +29,7 @@ Item {
     property bool _missionSyncPending: false
     property string _lastVehicleStatesJson: ""
     property bool _lastVehicleStateWasEmpty: false
+    property bool _backgroundWarmReady: (!viewerOpen) && (!root._isLoading) && (root._errorText.length === 0) && (!!webView) && (!webView.loading)
     property bool followVehicleEnabled: false
     property bool autoPanEnabled: false
     property bool declutterEnabled: false
@@ -72,6 +74,7 @@ Item {
 
         const config = {
             token: _stringValue(_streamingMapTokenFact ? _streamingMapTokenFact.rawValue : ""),
+            qualityMode: _numberValue(_qualityModeFact ? _qualityModeFact.rawValue : 1, 1),
             vehicleIconScale: _numberValue(_vehicleIconScaleFact ? _vehicleIconScaleFact.rawValue : 1, 1),
             trailThicknessScale: _numberValue(_trailThicknessScaleFact ? _trailThicknessScaleFact.rawValue : 1, 1),
             missionColorIntensity: _numberValue(_missionColorIntensityFact ? _missionColorIntensityFact.rawValue : 1, 1)
@@ -788,6 +791,20 @@ Item {
         webView.runJavaScript(script);
     }
 
+    function _warmSceneWithoutFocus() {
+        if (!webView || webView.loading) {
+            return;
+        }
+
+        webView.runJavaScript(
+            "if (typeof window.__qgcWarmScene === 'function') {" +
+            "window.__qgcWarmScene();" +
+            "} else if (typeof window.__qgcOnViewerActivated === 'function') {" +
+            "window.__qgcOnViewerActivated();" +
+            "}"
+        );
+    }
+
     function _centerMapOnActiveVehicle() {
         if (!webView || webView.loading) {
             return;
@@ -944,15 +961,8 @@ Item {
         const targetZoom = _clampZoom(zoomValue);
         const script =
             "(function() {" +
-            "var getMapViewState = (typeof window.__qgcGetStableMapViewState === 'function') ? window.__qgcGetStableMapViewState : window.__qgcGetMapViewState;" +
-            "if (typeof getMapViewState !== 'function' || typeof window.__qgcSetMapViewState !== 'function') { return false; }" +
-            "var currentState = getMapViewState();" +
-            "if (!currentState || !isFinite(Number(currentState.latitude)) || !isFinite(Number(currentState.longitude))) { return false; }" +
-            "return window.__qgcSetMapViewState({" +
-            "latitude: Number(currentState.latitude)," +
-            "longitude: Number(currentState.longitude)," +
-            "zoom: " + Number(targetZoom).toFixed(4) +
-            "});" +
+            "if (typeof window.__qgcSetZoomLevel !== 'function') { return false; }" +
+            "return window.__qgcSetZoomLevel(" + Number(targetZoom).toFixed(4) + ");" +
             "})();";
 
         webView.runJavaScript(script);
@@ -1110,6 +1120,7 @@ Item {
                 root._pushViewControlStateToPage();
                 root._pushVehicleStateToPage();
                 root._scheduleMissionSync();
+                root._warmSceneWithoutFocus();
                 if (root.viewerOpen) {
                     root.activate();
                 }
@@ -1159,6 +1170,18 @@ Item {
         repeat: true
         running: root.viewerOpen && !webView.loading && (root._errorText.length === 0)
         onTriggered: root._pollCurrentMapViewState()
+    }
+
+    Timer {
+        id: backgroundSceneWarmTimer
+        interval: 2200
+        repeat: true
+        running: root._backgroundWarmReady
+        onTriggered: {
+            root._pushMapViewToPage();
+            root._pushVehicleStateToPage();
+            root._warmSceneWithoutFocus();
+        }
     }
 
     onMissionControllerChanged: {
@@ -1224,6 +1247,19 @@ Item {
     }
 
     Connections {
+        target: root._qualityModeFact
+        ignoreUnknownSignals: true
+
+        function onRawValueChanged() {
+            root._pushStreamingConfigToPage();
+        }
+
+        function onValueChanged() {
+            root._pushStreamingConfigToPage();
+        }
+    }
+
+    Connections {
         target: root._vehicleIconScaleFact
         ignoreUnknownSignals: true
 
@@ -1264,9 +1300,9 @@ Item {
 
     Timer {
         id: vehicleStateUpdateTimer
-        interval: 120
+        interval: root.viewerOpen ? 120 : 420
         repeat: true
-        running: root.viewerOpen && !root._isLoading && (root._errorText.length === 0)
+        running: (root.viewerOpen || root._backgroundWarmReady) && !root._isLoading && (root._errorText.length === 0)
         onTriggered: root._pushVehicleStateToPage()
     }
 

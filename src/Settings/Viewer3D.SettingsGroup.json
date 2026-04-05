@@ -38,6 +38,14 @@
     "shortDesc":        "Intensity factor for 3D mission colors.",
     "type":             "double",
     "default":          1
+},
+{
+    "name":             "qualityMode",
+    "shortDesc":        "Quality profile for streamed 3D view.",
+    "type":             "uint32",
+    "enumStrings":      "Performance,Balanced,Quality",
+    "enumValues":       "0,1,2",
+    "default":          1
 }
 ]
 }
