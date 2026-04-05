@@ -93,14 +93,39 @@
     let lastAutoPanCameraUpdateMs = 0;
     let buildingLayersVisible = null;
     let lastVehicleDomOverlayUpdateMs = 0;
+    let customWheelZoomHandlerInstalled = false;
+    let pendingWheelZoomTarget = Number.NaN;
+    let wheelZoomFrameScheduled = false;
+    let customRotateHandlerInstalled = false;
+    let rightDragRotateActive = false;
+    let rightDragRotateLastClientX = Number.NaN;
+    let rightDragRotateLastClientY = Number.NaN;
+    let pendingBearingDeltaDegrees = 0.0;
+    let pendingPitchDeltaDegrees = 0.0;
+    let rotateFrameScheduled = false;
+    let appliedBaseStyleUrl = "";
+    let appliedTerrainProfileKey = "";
+    let appliedMapFadeDurationMs = 120;
+    let appliedCrossSourceCollisions = true;
 
     const MIN_MAP_ZOOM = 2.0;
     const MAX_MAP_ZOOM = 20.0;
     const DEFAULT_PITCH_DEGREES = 65.0;
     const DEFAULT_BEARING_DEGREES = 0.0;
     const DEFAULT_STYLE_URL = "mapbox://styles/mapbox/standard-satellite";
+    const PERFORMANCE_STYLE_URL = "mapbox://styles/mapbox/satellite-v9";
     const WHEEL_ZOOM_RATE = 1 / 2350;
     const TRACKPAD_ZOOM_RATE = 1 / 440;
+    const CUSTOM_WHEEL_ZOOM_RATE = 1 / 900;
+    const CUSTOM_TRACKPAD_ZOOM_RATE = 1 / 520;
+    const CUSTOM_WHEEL_ZOOM_STEP_MAX = 0.45;
+    const CUSTOM_WHEEL_ZOOM_FRAME_STEP_MAX = 0.14;
+    const CUSTOM_ROTATE_DEGREES_PER_PIXEL = 0.20;
+    const CUSTOM_PITCH_DEGREES_PER_PIXEL = 0.10;
+    const CUSTOM_ROTATE_FRAME_STEP_MAX_DEGREES = 4.2;
+    const CUSTOM_PITCH_FRAME_STEP_MAX_DEGREES = 2.4;
+    const CUSTOM_ROTATE_MIN_PITCH = 6.0;
+    const CUSTOM_ROTATE_MAX_PITCH = 84.0;
     // Delay before follow mode re-centers after the last manual camera interaction.
     // Keep this short so manual override feels responsive without a long dead period.
     const FOLLOW_USER_PAN_HOLDOFF_MS = 2000;
@@ -315,6 +340,317 @@
         }
         const zoom = Number(map.getZoom());
         return Number.isFinite(zoom) ? clampZoomLevel(zoom) : defaultMapViewState.zoom;
+    }
+
+    function normalizeWheelZoomDelta(event) {
+        const deltaY = event ? Number(event.deltaY) : Number.NaN;
+        if (!Number.isFinite(deltaY) || deltaY === 0) {
+            return 0.0;
+        }
+
+        const deltaMode = event && Number.isFinite(Number(event.deltaMode))
+            ? Number(event.deltaMode)
+            : 0;
+        const pixelDeltaY =
+            deltaMode === 1
+                ? deltaY * 16.0
+                : (deltaMode === 2 ? deltaY * 120.0 : deltaY);
+        const isTrackpadGesture =
+            deltaMode === 0 && Math.abs(pixelDeltaY) < 80.0;
+        const zoomRate = isTrackpadGesture
+            ? CUSTOM_TRACKPAD_ZOOM_RATE
+            : CUSTOM_WHEEL_ZOOM_RATE;
+        const rawZoomDelta = -pixelDeltaY * zoomRate;
+        return clampValue(rawZoomDelta, -CUSTOM_WHEEL_ZOOM_STEP_MAX, CUSTOM_WHEEL_ZOOM_STEP_MAX);
+    }
+
+    function flushPendingWheelZoomTarget() {
+        wheelZoomFrameScheduled = false;
+
+        if (!map || !mapLoaded || !Number.isFinite(pendingWheelZoomTarget)) {
+            pendingWheelZoomTarget = Number.NaN;
+            return;
+        }
+
+        const center = map.getCenter();
+        if (!center || !Number.isFinite(Number(center.lat)) || !Number.isFinite(Number(center.lng))) {
+            pendingWheelZoomTarget = Number.NaN;
+            return;
+        }
+
+        const targetZoom = clampZoomLevel(pendingWheelZoomTarget);
+        const currentZoom = currentMapZoomLevel();
+        const zoomError = Number.isFinite(currentZoom) ? (targetZoom - currentZoom) : 0.0;
+        const nextZoom = Number.isFinite(currentZoom)
+            ? clampZoomLevel(currentZoom + clampValue(zoomError, -CUSTOM_WHEEL_ZOOM_FRAME_STEP_MAX, CUSTOM_WHEEL_ZOOM_FRAME_STEP_MAX))
+            : targetZoom;
+        if (Math.abs(targetZoom - nextZoom) <= 0.002) {
+            pendingWheelZoomTarget = Number.NaN;
+        } else {
+            pendingWheelZoomTarget = targetZoom;
+        }
+        const nextMaxPitch = currentMaxPitch(nextZoom);
+        const pitch = clampValue(
+            Number.isFinite(map.getPitch()) ? map.getPitch() : DEFAULT_PITCH_DEGREES,
+            CUSTOM_ROTATE_MIN_PITCH,
+            Math.min(CUSTOM_ROTATE_MAX_PITCH, nextMaxPitch)
+        );
+        const bearing = Number.isFinite(map.getBearing()) ? map.getBearing() : DEFAULT_BEARING_DEGREES;
+
+        suppressInteractionTrackingTemporarily(PROGRAMMATIC_MOVE_EVENT_SUPPRESS_MS);
+        isApplyingExternalMapView = true;
+        try {
+            if (typeof map.stop === "function") {
+                map.stop();
+            }
+            syncMapPitchBudgetForZoom(nextZoom);
+            if (typeof map.jumpTo === "function") {
+                map.jumpTo({
+                    center: [Number(center.lng), Number(center.lat)],
+                    zoom: nextZoom,
+                    pitch: pitch,
+                    bearing: bearing
+                });
+            } else if (typeof map.easeTo === "function") {
+                map.easeTo({
+                    center: [Number(center.lng), Number(center.lat)],
+                    zoom: nextZoom,
+                    pitch: pitch,
+                    bearing: bearing,
+                    duration: 0,
+                    essential: true
+                });
+            }
+        } finally {
+            isApplyingExternalMapView = false;
+        }
+
+        requestSceneRepaint();
+        if (Number.isFinite(pendingWheelZoomTarget)) {
+            schedulePendingWheelZoomUpdate();
+        }
+    }
+
+    function schedulePendingWheelZoomUpdate() {
+        if (wheelZoomFrameScheduled) {
+            return;
+        }
+
+        wheelZoomFrameScheduled = true;
+        if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+            window.requestAnimationFrame(flushPendingWheelZoomTarget);
+        } else {
+            setTimeout(flushPendingWheelZoomTarget, 0);
+        }
+    }
+
+    function installCustomWheelZoomHandler() {
+        if (!map || customWheelZoomHandlerInstalled === true) {
+            return;
+        }
+
+        const canvasContainer = (typeof map.getCanvasContainer === "function")
+            ? map.getCanvasContainer()
+            : null;
+        if (!canvasContainer || typeof canvasContainer.addEventListener !== "function") {
+            return;
+        }
+
+        canvasContainer.addEventListener("wheel", function (event) {
+            if (!map || !mapLoaded) {
+                return;
+            }
+
+            const zoomDelta = normalizeWheelZoomDelta(event);
+            if (!Number.isFinite(zoomDelta) || Math.abs(zoomDelta) < 1e-4) {
+                return;
+            }
+
+            event.preventDefault();
+            markUserInteraction(true);
+            const baseZoom = Number.isFinite(pendingWheelZoomTarget)
+                ? pendingWheelZoomTarget
+                : currentMapZoomLevel();
+            pendingWheelZoomTarget = clampZoomLevel(baseZoom + zoomDelta);
+            schedulePendingWheelZoomUpdate();
+        }, { passive: false });
+
+        customWheelZoomHandlerInstalled = true;
+    }
+
+    function flushPendingRotateDelta() {
+        rotateFrameScheduled = false;
+
+        if (!map || !mapLoaded) {
+            pendingBearingDeltaDegrees = 0.0;
+            pendingPitchDeltaDegrees = 0.0;
+            return;
+        }
+
+        const bearingDelta = pendingBearingDeltaDegrees;
+        const pitchDelta = pendingPitchDeltaDegrees;
+
+        if ((!Number.isFinite(bearingDelta) || Math.abs(bearingDelta) < 0.01) &&
+                (!Number.isFinite(pitchDelta) || Math.abs(pitchDelta) < 0.01)) {
+            pendingBearingDeltaDegrees = 0.0;
+            pendingPitchDeltaDegrees = 0.0;
+            return;
+        }
+
+        const applyBearingDelta = clampValue(
+            bearingDelta,
+            -CUSTOM_ROTATE_FRAME_STEP_MAX_DEGREES,
+            CUSTOM_ROTATE_FRAME_STEP_MAX_DEGREES
+        );
+        const applyPitchDelta = clampValue(
+            pitchDelta,
+            -CUSTOM_PITCH_FRAME_STEP_MAX_DEGREES,
+            CUSTOM_PITCH_FRAME_STEP_MAX_DEGREES
+        );
+
+        const currentBearing = Number.isFinite(map.getBearing()) ? map.getBearing() : DEFAULT_BEARING_DEGREES;
+        const currentPitch = Number.isFinite(map.getPitch()) ? map.getPitch() : DEFAULT_PITCH_DEGREES;
+        const nextBearing = currentBearing + applyBearingDelta;
+        const nextPitch = clampValue(
+            currentPitch + applyPitchDelta,
+            CUSTOM_ROTATE_MIN_PITCH,
+            Math.min(CUSTOM_ROTATE_MAX_PITCH, currentMaxPitch(currentMapZoomLevel()))
+        );
+        const appliedPitchDelta = nextPitch - currentPitch;
+        pendingBearingDeltaDegrees -= applyBearingDelta;
+        pendingPitchDeltaDegrees -= appliedPitchDelta;
+
+        suppressInteractionTrackingTemporarily(PROGRAMMATIC_MOVE_EVENT_SUPPRESS_MS);
+        isApplyingExternalMapView = true;
+        try {
+            if (typeof map.stop === "function") {
+                map.stop();
+            }
+            if (typeof map.jumpTo === "function") {
+                map.jumpTo({
+                    bearing: nextBearing,
+                    pitch: nextPitch
+                });
+            } else {
+                if (typeof map.setBearing === "function") {
+                    map.setBearing(nextBearing);
+                }
+                if (typeof map.setPitch === "function") {
+                    map.setPitch(nextPitch);
+                }
+            }
+        } finally {
+            isApplyingExternalMapView = false;
+        }
+
+        requestSceneRepaint();
+        if ((Math.abs(pendingBearingDeltaDegrees) > 0.01 || Math.abs(pendingPitchDeltaDegrees) > 0.01) &&
+                rightDragRotateActive) {
+            schedulePendingRotateUpdate();
+        }
+    }
+
+    function schedulePendingRotateUpdate() {
+        if (rotateFrameScheduled) {
+            return;
+        }
+
+        rotateFrameScheduled = true;
+        if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+            window.requestAnimationFrame(flushPendingRotateDelta);
+        } else {
+            setTimeout(flushPendingRotateDelta, 0);
+        }
+    }
+
+    function installCustomRotateHandler() {
+        if (!map || customRotateHandlerInstalled === true) {
+            return;
+        }
+
+        const canvasContainer = (typeof map.getCanvasContainer === "function")
+            ? map.getCanvasContainer()
+            : null;
+        if (!canvasContainer || typeof canvasContainer.addEventListener !== "function") {
+            return;
+        }
+
+        const finishRotate = function () {
+            rightDragRotateActive = false;
+            rightDragRotateLastClientX = Number.NaN;
+            rightDragRotateLastClientY = Number.NaN;
+            pendingBearingDeltaDegrees = 0.0;
+            pendingPitchDeltaDegrees = 0.0;
+        };
+
+        const onMouseMove = function (event) {
+            if (!rightDragRotateActive || !map || !mapLoaded) {
+                return;
+            }
+
+            if ((Number(event.buttons) & 2) !== 2) {
+                finishRotate();
+                return;
+            }
+
+            const clientX = Number(event.clientX);
+            const clientY = Number(event.clientY);
+            if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) {
+                return;
+            }
+
+            if (!Number.isFinite(rightDragRotateLastClientX) || !Number.isFinite(rightDragRotateLastClientY)) {
+                rightDragRotateLastClientX = clientX;
+                rightDragRotateLastClientY = clientY;
+                return;
+            }
+
+            const deltaX = clientX - rightDragRotateLastClientX;
+            const deltaY = clientY - rightDragRotateLastClientY;
+            rightDragRotateLastClientX = clientX;
+            rightDragRotateLastClientY = clientY;
+            if ((!Number.isFinite(deltaX) || Math.abs(deltaX) < 0.01) &&
+                    (!Number.isFinite(deltaY) || Math.abs(deltaY) < 0.01)) {
+                return;
+            }
+
+            event.preventDefault();
+            markUserInteraction(true);
+            pendingBearingDeltaDegrees += deltaX * CUSTOM_ROTATE_DEGREES_PER_PIXEL;
+            pendingPitchDeltaDegrees += -deltaY * CUSTOM_PITCH_DEGREES_PER_PIXEL;
+            schedulePendingRotateUpdate();
+        };
+
+        canvasContainer.addEventListener("contextmenu", function (event) {
+            event.preventDefault();
+        });
+
+        canvasContainer.addEventListener("mousedown", function (event) {
+            if (Number(event.button) !== 2 || !map || !mapLoaded) {
+                return;
+            }
+
+            event.preventDefault();
+            rightDragRotateActive = true;
+            rightDragRotateLastClientX = Number(event.clientX);
+            rightDragRotateLastClientY = Number(event.clientY);
+            pendingBearingDeltaDegrees = 0.0;
+            pendingPitchDeltaDegrees = 0.0;
+            markUserInteraction(true);
+            if (typeof map.stop === "function") {
+                map.stop();
+            }
+        });
+
+        window.addEventListener("mousemove", onMouseMove, true);
+        window.addEventListener("mouseup", function (event) {
+            if (Number(event.button) === 2) {
+                finishRotate();
+            }
+        }, true);
+        window.addEventListener("blur", finishRotate, true);
+
+        customRotateHandlerInstalled = true;
     }
 
     function adaptiveMarkerSmoothingWindowMs() {
@@ -697,6 +1033,181 @@
                 trailPointDensityScaleStatic: 1.0
             };
         }
+    }
+
+    function baseStyleUrlForQualityMode(qualityMode) {
+        switch (normalizeQualityMode(qualityMode)) {
+        case QUALITY_MODE_PERFORMANCE:
+            return PERFORMANCE_STYLE_URL;
+        case QUALITY_MODE_QUALITY:
+        case QUALITY_MODE_BALANCED:
+        default:
+            return DEFAULT_STYLE_URL;
+        }
+    }
+
+    function currentBaseStyleUrl() {
+        return baseStyleUrlForQualityMode(streamingConfig ? streamingConfig.qualityMode : QUALITY_MODE_BALANCED);
+    }
+
+    function mapFadeDurationForQualityMode(qualityMode) {
+        switch (normalizeQualityMode(qualityMode)) {
+        case QUALITY_MODE_PERFORMANCE:
+            return 0;
+        case QUALITY_MODE_QUALITY:
+        case QUALITY_MODE_BALANCED:
+        default:
+            return 120;
+        }
+    }
+
+    function currentMapFadeDurationMs() {
+        return mapFadeDurationForQualityMode(streamingConfig ? streamingConfig.qualityMode : QUALITY_MODE_BALANCED);
+    }
+
+    function crossSourceCollisionsForQualityMode(qualityMode) {
+        return normalizeQualityMode(qualityMode) !== QUALITY_MODE_PERFORMANCE;
+    }
+
+    function currentCrossSourceCollisions() {
+        return crossSourceCollisionsForQualityMode(streamingConfig ? streamingConfig.qualityMode : QUALITY_MODE_BALANCED);
+    }
+
+    function maxPitchForQualityMode(qualityMode, zoomValue) {
+        switch (normalizeQualityMode(qualityMode)) {
+        case QUALITY_MODE_PERFORMANCE: {
+            const zoom = Number(zoomValue);
+            if (Number.isFinite(zoom)) {
+                if (zoom <= 10.0) {
+                    return 72;
+                }
+                if (zoom <= 12.0) {
+                    return 75;
+                }
+            }
+            return 78;
+        }
+        case QUALITY_MODE_QUALITY:
+        case QUALITY_MODE_BALANCED:
+        default:
+            return 85;
+        }
+    }
+
+    function currentMaxPitch(zoomValue) {
+        const effectiveZoom = Number.isFinite(Number(zoomValue))
+            ? Number(zoomValue)
+            : currentMapZoomLevel();
+        return maxPitchForQualityMode(
+            streamingConfig ? streamingConfig.qualityMode : QUALITY_MODE_BALANCED,
+            effectiveZoom
+        );
+    }
+
+    function syncMapPitchBudgetForZoom(zoomValue) {
+        if (!map || typeof map.setMaxPitch !== "function") {
+            return;
+        }
+
+        const effectiveMaxPitch = currentMaxPitch(zoomValue);
+        try {
+            map.setMaxPitch(effectiveMaxPitch);
+        } catch (_error) {
+            // Ignore runtimes that reject max-pitch changes.
+        }
+    }
+
+    function terrainProfileForQualityMode(qualityMode) {
+        switch (normalizeQualityMode(qualityMode)) {
+        case QUALITY_MODE_PERFORMANCE:
+            return {
+                tileSize: 512,
+                maxzoom: 11
+            };
+        case QUALITY_MODE_QUALITY:
+            return {
+                tileSize: 512,
+                maxzoom: 14
+            };
+        case QUALITY_MODE_BALANCED:
+        default:
+            return {
+                tileSize: 512,
+                maxzoom: 14
+            };
+        }
+    }
+
+    function currentTerrainProfile() {
+        return terrainProfileForQualityMode(streamingConfig ? streamingConfig.qualityMode : QUALITY_MODE_BALANCED);
+    }
+
+    function tileCacheProfileForQualityMode(qualityMode) {
+        switch (normalizeQualityMode(qualityMode)) {
+        case QUALITY_MODE_PERFORMANCE:
+            return {
+                minTileCacheSize: 320,
+                maxTileCacheSize: 1280
+            };
+        case QUALITY_MODE_QUALITY:
+        case QUALITY_MODE_BALANCED:
+        default:
+            return {
+                minTileCacheSize: 256,
+                maxTileCacheSize: 1024
+            };
+        }
+    }
+
+    function currentTileCacheProfile() {
+        return tileCacheProfileForQualityMode(streamingConfig ? streamingConfig.qualityMode : QUALITY_MODE_BALANCED);
+    }
+
+    function shouldRenderBuildingOutlineInQualityMode(qualityMode) {
+        return normalizeQualityMode(qualityMode) !== QUALITY_MODE_PERFORMANCE;
+    }
+
+    function shouldRenderMissionAnnotationsInQualityMode(qualityMode) {
+        return true;
+    }
+
+    function missionTubeRadialSegmentsForQualityMode(qualityMode) {
+        switch (normalizeQualityMode(qualityMode)) {
+        case QUALITY_MODE_PERFORMANCE:
+            return 6;
+        case QUALITY_MODE_QUALITY:
+            return MISSION_TUBE_RADIAL_SEGMENTS;
+        case QUALITY_MODE_BALANCED:
+        default:
+            return 8;
+        }
+    }
+
+    function currentMissionTubeRadialSegments() {
+        return missionTubeRadialSegmentsForQualityMode(streamingConfig ? streamingConfig.qualityMode : QUALITY_MODE_BALANCED);
+    }
+
+    function missionDirectionConeRadialSegmentsForQualityMode(qualityMode) {
+        switch (normalizeQualityMode(qualityMode)) {
+        case QUALITY_MODE_PERFORMANCE:
+            return 4;
+        case QUALITY_MODE_QUALITY:
+            return MISSION_DIRECTION_CONE_RADIAL_SEGMENTS;
+        case QUALITY_MODE_BALANCED:
+        default:
+            return 6;
+        }
+    }
+
+    function currentMissionDirectionConeRadialSegments() {
+        return missionDirectionConeRadialSegmentsForQualityMode(streamingConfig ? streamingConfig.qualityMode : QUALITY_MODE_BALANCED);
+    }
+
+    function terrainProfileKey(profile) {
+        if (!profile) {
+            return "";
+        }
+        return String(profile.tileSize) + ":" + String(profile.maxzoom);
     }
 
     function isSceneInMotion() {
@@ -1169,7 +1680,11 @@
         const targetOptions = {
             center: [normalizeLongitude(longitude), clampLatitude(latitude)],
             zoom: zoom,
-            pitch: pitch,
+            pitch: clampValue(
+                pitch,
+                CUSTOM_ROTATE_MIN_PITCH,
+                Math.min(CUSTOM_ROTATE_MAX_PITCH, currentMaxPitch(zoom))
+            ),
             bearing: bearing
         };
 
@@ -1180,6 +1695,7 @@
         );
         isApplyingExternalMapView = true;
         try {
+            syncMapPitchBudgetForZoom(targetOptions.zoom);
             if (animate === true && typeof map.easeTo === "function") {
                 map.easeTo({
                     center: targetOptions.center,
@@ -1987,6 +2503,9 @@
         if (!ENABLE_MISSION_WAYPOINT_LABELS) {
             return;
         }
+        if (!shouldRenderMissionAnnotationsInQualityMode(streamingConfig ? streamingConfig.qualityMode : QUALITY_MODE_BALANCED)) {
+            return;
+        }
         if (!Array.isArray(debugLabels) || debugLabels.length === 0) {
             return;
         }
@@ -2031,6 +2550,9 @@
         }
 
         clearMissionDirectionMarkers();
+        if (!shouldRenderMissionAnnotationsInQualityMode(streamingConfig ? streamingConfig.qualityMode : QUALITY_MODE_BALANCED)) {
+            return;
+        }
         if (!Array.isArray(directionArrows) || directionArrows.length === 0) {
             return;
         }
@@ -2132,6 +2654,11 @@
             }
         }
 
+        if (qualityModeChanged) {
+            rebuildMapForQualityProfileChange();
+            return;
+        }
+
         if (trailThicknessScaleChanged || qualityModeChanged) {
             const missionsPayload = Array.isArray(window.__qgcMissionsData)
                 ? window.__qgcMissionsData
@@ -2221,17 +2748,67 @@
         createMap();
     }
 
+    function rebuildMapForQualityProfileChange() {
+        const preservedMapViewState =
+            getCurrentMapViewState() ||
+            normalizeMapViewState(window.__qgcMapViewState || pendingMapViewState) ||
+            defaultMapViewState;
+        pendingMapViewState = preservedMapViewState;
+
+        clearMissionDebugMarkers();
+        clearMissionDirectionMarkers();
+        removeAllVehicleMarkers();
+        mapDeclutterLayerVisibilityCache.clear();
+        buildingLayersVisible = null;
+        repaintScheduled = false;
+        mapLoaded = false;
+        mapInitializing = false;
+        appliedBaseStyleUrl = "";
+        appliedTerrainProfileKey = "";
+        appliedMapFadeDurationMs = currentMapFadeDurationMs();
+        appliedCrossSourceCollisions = currentCrossSourceCollisions();
+
+        if (map && typeof map.remove === "function") {
+            try {
+                map.remove();
+            } catch (removeError) {
+                console.warn("map remove during quality rebuild failed:", removeError);
+            }
+        }
+
+        map = null;
+        maybeCreateMapIfReady();
+    }
+
     function installMapboxTerrainAndBuildings() {
         if (!map || !mapLoaded) {
             return;
+        }
+
+        const terrainProfile = currentTerrainProfile();
+        const desiredTerrainProfileKey = terrainProfileKey(terrainProfile);
+        if (map.getSource("mapbox-dem") && appliedTerrainProfileKey !== "" &&
+                appliedTerrainProfileKey !== desiredTerrainProfileKey) {
+            try {
+                if (typeof map.setTerrain === "function") {
+                    map.setTerrain(null);
+                }
+            } catch (terrainDisableError) {
+                console.warn("terrain disable skipped:", terrainDisableError);
+            }
+            try {
+                map.removeSource("mapbox-dem");
+            } catch (terrainSourceRemoveError) {
+                console.warn("terrain source refresh skipped:", terrainSourceRemoveError);
+            }
         }
 
         if (!map.getSource("mapbox-dem")) {
             map.addSource("mapbox-dem", {
                 type: "raster-dem",
                 url: "mapbox://mapbox.mapbox-terrain-dem-v1",
-                tileSize: 512,
-                maxzoom: 14
+                tileSize: terrainProfile.tileSize,
+                maxzoom: terrainProfile.maxzoom
             });
         }
 
@@ -2239,6 +2816,7 @@
             source: "mapbox-dem",
             exaggeration: TERRAIN_EXAGGERATION
         });
+        appliedTerrainProfileKey = desiredTerrainProfileKey;
 
         if (map.getLayer("qgc-3d-building-edge-accent")) {
             map.removeLayer("qgc-3d-building-edge-accent");
@@ -2287,27 +2865,29 @@
             }
         };
 
-        addLayerSafely({
-                id: BUILDING_BASE_OUTLINE_LAYER_ID,
-                source: BUILDING_VECTOR_SOURCE_ID,
-                "source-layer": "building",
-                filter: buildingFilter,
-                type: "line",
-                minzoom: BUILDING_GROWTH_START_ZOOM - 1.0,
-                layout: {
-                    "line-cap": "round",
-                    "line-join": "round"
-                },
-                paint: {
-                    "line-color": BUILDING_BASE_OUTLINE_COLOR,
-                    "line-opacity": BUILDING_BASE_OUTLINE_OPACITY,
-                    "line-width": [
-                        "interpolate", ["linear"], ["zoom"],
-                        BUILDING_GROWTH_START_ZOOM - 1.0, 0.55,
-                        BUILDING_GROWTH_END_ZOOM, 1.38
-                    ]
-                }
-            }, "building base outline");
+        if (shouldRenderBuildingOutlineInQualityMode(streamingConfig ? streamingConfig.qualityMode : QUALITY_MODE_BALANCED)) {
+            addLayerSafely({
+                    id: BUILDING_BASE_OUTLINE_LAYER_ID,
+                    source: BUILDING_VECTOR_SOURCE_ID,
+                    "source-layer": "building",
+                    filter: buildingFilter,
+                    type: "line",
+                    minzoom: BUILDING_GROWTH_START_ZOOM - 1.0,
+                    layout: {
+                        "line-cap": "round",
+                        "line-join": "round"
+                    },
+                    paint: {
+                        "line-color": BUILDING_BASE_OUTLINE_COLOR,
+                        "line-opacity": BUILDING_BASE_OUTLINE_OPACITY,
+                        "line-width": [
+                            "interpolate", ["linear"], ["zoom"],
+                            BUILDING_GROWTH_START_ZOOM - 1.0, 0.55,
+                            BUILDING_GROWTH_END_ZOOM, 1.38
+                        ]
+                    }
+                }, "building base outline");
+        }
 
         addLayerSafely({
                 id: "qgc-3d-buildings",
@@ -2425,14 +3005,10 @@
             return;
         }
 
-        // Tune interaction inertia for desktop mouse usage in QWebEngine.
+        // Tune supported interaction handlers for desktop mouse usage in QWebEngine.
         try {
-            if (map.scrollZoom && typeof map.scrollZoom.enable === "function") {
-                try {
-                    map.scrollZoom.enable({ around: "center" });
-                } catch (scrollZoomCenterError) {
-                    map.scrollZoom.enable();
-                }
+            if (map.scrollZoom && typeof map.scrollZoom.disable === "function") {
+                map.scrollZoom.disable();
             }
             if (map.scrollZoom && typeof map.scrollZoom.setWheelZoomRate === "function") {
                 map.scrollZoom.setWheelZoomRate(WHEEL_ZOOM_RATE);
@@ -2458,13 +3034,8 @@
         }
 
         try {
-            if (map.dragRotate && typeof map.dragRotate.enable === "function") {
-                map.dragRotate.enable({
-                    linearity: 0.07,
-                    easing: function (t) { return t * t * (3.0 - (2.0 * t)); },
-                    maxSpeed: ROTATE_MAX_SPEED,
-                    deceleration: ROTATE_DECELERATION
-                });
+            if (map.dragRotate && typeof map.dragRotate.disable === "function") {
+                map.dragRotate.disable();
             }
         } catch (rotateTuningError) {
             console.warn("drag rotate tuning skipped:", rotateTuningError);
@@ -2480,6 +3051,9 @@
         } catch (cameraConstraintError) {
             console.warn("camera constraint tuning skipped:", cameraConstraintError);
         }
+
+        installCustomWheelZoomHandler();
+        installCustomRotateHandler();
     }
 
     function createVehicleMarkerElement(vehicleId) {
@@ -3557,7 +4131,7 @@
                     start,
                     end,
                     halfWidthWorld,
-                    MISSION_TUBE_RADIAL_SEGMENTS
+                    currentMissionTubeRadialSegments()
                 );
             }
 
@@ -3733,18 +4307,20 @@
     }
 
     function buildMissionRouteTriangles(triangleVertices, points, halfWidthWorld) {
+        const radialSegments = currentMissionTubeRadialSegments();
         for (let index = 1; index < points.length; index++) {
             appendTubeSegmentTriangles(
                 triangleVertices,
                 points[index - 1],
                 points[index],
                 halfWidthWorld,
-                MISSION_TUBE_RADIAL_SEGMENTS
+                radialSegments
             );
         }
     }
 
     function appendSegmentArrayTriangles(triangleVertices, segmentArray, halfWidthWorld, origin) {
+        const radialSegments = currentMissionTubeRadialSegments();
         for (const segment of segmentArray) {
             const start = {
                 x: segment.sx - origin.x,
@@ -3761,12 +4337,13 @@
                 start,
                 end,
                 halfWidthWorld,
-                MISSION_TUBE_RADIAL_SEGMENTS
+                radialSegments
             );
         }
     }
 
     function appendDashedSegmentArrayTriangles(triangleVertices, segmentArray, halfWidthWorld, origin) {
+        const radialSegments = currentMissionTubeRadialSegments();
         for (const segment of segmentArray) {
             const start = {
                 x: segment.sx - origin.x,
@@ -3794,7 +4371,7 @@
                 start,
                 end,
                 halfWidthWorld,
-                MISSION_TUBE_RADIAL_SEGMENTS,
+                radialSegments,
                 dashLengthWorld,
                 dashGapWorld
             );
@@ -4167,6 +4744,8 @@
                     z: point.z - origin.z
                 };
             });
+            const routeRadialSegments = currentMissionTubeRadialSegments();
+            const directionConeRadialSegments = currentMissionDirectionConeRadialSegments();
 
             const referenceLatitude = missionData.waypoints.length > 0
                 ? missionData.waypoints[0].latitude
@@ -4210,7 +4789,7 @@
                         startPoint,
                         endPoint,
                         lineHalfWidthWorld,
-                        MISSION_TUBE_RADIAL_SEGMENTS,
+                        routeRadialSegments,
                         dashLengthWorld,
                         dashGapWorld
                     );
@@ -4220,7 +4799,7 @@
                         startPoint,
                         endPoint,
                         lineHalfWidthWorld,
-                        MISSION_TUBE_RADIAL_SEGMENTS
+                        routeRadialSegments
                     );
                 }
             }
@@ -4250,7 +4829,7 @@
                     coneWorld.direction,
                     coneLengthWorld,
                     coneRadiusWorld,
-                    MISSION_DIRECTION_CONE_RADIAL_SEGMENTS
+                    directionConeRadialSegments
                 );
             }
 
@@ -4655,12 +5234,17 @@
             return false;
         }
 
-        const pitch = Number.isFinite(map.getPitch()) ? map.getPitch() : DEFAULT_PITCH_DEGREES;
+        const pitch = clampValue(
+            Number.isFinite(map.getPitch()) ? map.getPitch() : DEFAULT_PITCH_DEGREES,
+            CUSTOM_ROTATE_MIN_PITCH,
+            Math.min(CUSTOM_ROTATE_MAX_PITCH, currentMaxPitch(normalized.zoom))
+        );
         const bearing = Number.isFinite(map.getBearing()) ? map.getBearing() : DEFAULT_BEARING_DEGREES;
 
         suppressInteractionTrackingTemporarily(PROGRAMMATIC_MOVE_EVENT_SUPPRESS_MS);
         isApplyingExternalMapView = true;
         try {
+            syncMapPitchBudgetForZoom(normalized.zoom);
             map.jumpTo({
                 center: [normalized.longitude, normalized.latitude],
                 zoom: normalized.zoom,
@@ -4821,12 +5405,17 @@
             return false;
         }
 
-        const pitch = Number.isFinite(map.getPitch()) ? map.getPitch() : DEFAULT_PITCH_DEGREES;
+        const pitch = clampValue(
+            Number.isFinite(map.getPitch()) ? map.getPitch() : DEFAULT_PITCH_DEGREES,
+            CUSTOM_ROTATE_MIN_PITCH,
+            Math.min(CUSTOM_ROTATE_MAX_PITCH, currentMaxPitch(targetZoom))
+        );
         const bearing = Number.isFinite(map.getBearing()) ? map.getBearing() : DEFAULT_BEARING_DEGREES;
 
         suppressInteractionTrackingTemporarily(PROGRAMMATIC_EASE_MOVE_EVENT_SUPPRESS_MS);
         isApplyingExternalMapView = true;
         try {
+            syncMapPitchBudgetForZoom(targetZoom);
             if (typeof map.easeTo === "function") {
                 map.easeTo({
                     center: [Number(center.lng), Number(center.lat)],
@@ -5002,10 +5591,11 @@
                 normalizeMapViewState(window.__qgcMapViewState || pendingMapViewState) ||
                 defaultMapViewState;
             defaultMapViewState = initialMapViewState;
+            const tileCacheProfile = currentTileCacheProfile();
 
             map = new mapboxgl.Map({
                 container: "globe",
-                style: DEFAULT_STYLE_URL,
+                style: currentBaseStyleUrl(),
                 center: [initialMapViewState.longitude, initialMapViewState.latitude],
                 zoom: initialMapViewState.zoom,
                 pitch: DEFAULT_PITCH_DEGREES,
@@ -5014,16 +5604,22 @@
                 projection: "mercator",
                 minZoom: MIN_MAP_ZOOM,
                 maxZoom: MAX_MAP_ZOOM,
-                maxPitch: 85,
+                maxPitch: currentMaxPitch(initialMapViewState.zoom),
+                pitchWithRotate: false,
                 antialias: false,
                 attributionControl: false,
                 hash: false,
-                fadeDuration: 120,
+                fadeDuration: currentMapFadeDurationMs(),
+                crossSourceCollisions: currentCrossSourceCollisions(),
                 renderWorldCopies: false,
                 performanceMetricsCollection: false,
-                minTileCacheSize: 256,
-                maxTileCacheSize: 1024
+                minTileCacheSize: tileCacheProfile.minTileCacheSize,
+                maxTileCacheSize: tileCacheProfile.maxTileCacheSize
             });
+            appliedBaseStyleUrl = currentBaseStyleUrl();
+            appliedTerrainProfileKey = "";
+            appliedMapFadeDurationMs = currentMapFadeDurationMs();
+            appliedCrossSourceCollisions = currentCrossSourceCollisions();
 
             map.on("render", function (event) {
                 const renderTimestampMs = event && Number.isFinite(Number(event.timeStamp))
@@ -5077,6 +5673,8 @@
 
             map.on("style.load", function () {
                 if (mapLoaded) {
+                    appliedBaseStyleUrl = currentBaseStyleUrl();
+                    appliedTerrainProfileKey = "";
                     installMapboxTerrainAndBuildings();
                     mapDeclutterLayerVisibilityCache.clear();
                     applyDeclutterState();
