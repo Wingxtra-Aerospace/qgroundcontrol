@@ -94,9 +94,11 @@
     let buildingLayersVisible = null;
     let lastVehicleDomOverlayUpdateMs = 0;
     let customWheelZoomHandlerInstalled = false;
+    let customWheelZoomHandlerTeardown = null;
     let pendingWheelZoomTarget = Number.NaN;
     let wheelZoomFrameScheduled = false;
     let customRotateHandlerInstalled = false;
+    let customRotateHandlerTeardown = null;
     let rightDragRotateActive = false;
     let rightDragRotateLastClientX = Number.NaN;
     let rightDragRotateLastClientY = Number.NaN;
@@ -112,8 +114,8 @@
     const MAX_MAP_ZOOM = 20.0;
     const DEFAULT_PITCH_DEGREES = 65.0;
     const DEFAULT_BEARING_DEGREES = 0.0;
-    const DEFAULT_STYLE_URL = "mapbox://styles/mapbox/standard-satellite";
-    const PERFORMANCE_STYLE_URL = "mapbox://styles/mapbox/satellite-v9";
+    const DEFAULT_STYLE_URL = "mapbox://styles/mapbox/standard-satellite?optimize=true";
+    const PERFORMANCE_STYLE_URL = "mapbox://styles/mapbox/satellite-v9?optimize=true";
     const WHEEL_ZOOM_RATE = 1 / 2350;
     const TRACKPAD_ZOOM_RATE = 1 / 440;
     const CUSTOM_WHEEL_ZOOM_RATE = 1 / 900;
@@ -456,7 +458,7 @@
             return;
         }
 
-        canvasContainer.addEventListener("wheel", function (event) {
+        const onWheel = function (event) {
             if (!map || !mapLoaded) {
                 return;
             }
@@ -473,8 +475,21 @@
                 : currentMapZoomLevel();
             pendingWheelZoomTarget = clampZoomLevel(baseZoom + zoomDelta);
             schedulePendingWheelZoomUpdate();
-        }, { passive: false });
+        };
 
+        canvasContainer.addEventListener("wheel", onWheel, { passive: false });
+
+        customWheelZoomHandlerTeardown = function () {
+            try {
+                canvasContainer.removeEventListener("wheel", onWheel, { passive: false });
+            } catch (_error) {
+                // Ignore teardown failures.
+            }
+            customWheelZoomHandlerInstalled = false;
+            customWheelZoomHandlerTeardown = null;
+            pendingWheelZoomTarget = Number.NaN;
+            wheelZoomFrameScheduled = false;
+        };
         customWheelZoomHandlerInstalled = true;
     }
 
@@ -621,11 +636,11 @@
             schedulePendingRotateUpdate();
         };
 
-        canvasContainer.addEventListener("contextmenu", function (event) {
+        const onContextMenu = function (event) {
             event.preventDefault();
-        });
+        };
 
-        canvasContainer.addEventListener("mousedown", function (event) {
+        const onMouseDown = function (event) {
             if (Number(event.button) !== 2 || !map || !mapLoaded) {
                 return;
             }
@@ -640,16 +655,39 @@
             if (typeof map.stop === "function") {
                 map.stop();
             }
-        });
+        };
 
-        window.addEventListener("mousemove", onMouseMove, true);
-        window.addEventListener("mouseup", function (event) {
+        const onMouseUp = function (event) {
             if (Number(event.button) === 2) {
                 finishRotate();
             }
-        }, true);
+        };
+
+        canvasContainer.addEventListener("contextmenu", onContextMenu);
+        canvasContainer.addEventListener("mousedown", onMouseDown);
+        window.addEventListener("mousemove", onMouseMove, true);
+        window.addEventListener("mouseup", onMouseUp, true);
         window.addEventListener("blur", finishRotate, true);
 
+        customRotateHandlerTeardown = function () {
+            try {
+                canvasContainer.removeEventListener("contextmenu", onContextMenu);
+                canvasContainer.removeEventListener("mousedown", onMouseDown);
+            } catch (_error) {
+                // Ignore teardown failures.
+            }
+            try {
+                window.removeEventListener("mousemove", onMouseMove, true);
+                window.removeEventListener("mouseup", onMouseUp, true);
+                window.removeEventListener("blur", finishRotate, true);
+            } catch (_error) {
+                // Ignore teardown failures.
+            }
+            finishRotate();
+            customRotateHandlerInstalled = false;
+            customRotateHandlerTeardown = null;
+            rotateFrameScheduled = false;
+        };
         customRotateHandlerInstalled = true;
     }
 
@@ -1161,6 +1199,66 @@
 
     function currentTileCacheProfile() {
         return tileCacheProfileForQualityMode(streamingConfig ? streamingConfig.qualityMode : QUALITY_MODE_BALANCED);
+    }
+
+    function maxParallelImageRequestsForQualityMode(qualityMode) {
+        switch (normalizeQualityMode(qualityMode)) {
+        case QUALITY_MODE_PERFORMANCE:
+            return 12;
+        case QUALITY_MODE_QUALITY:
+        case QUALITY_MODE_BALANCED:
+        default:
+            return 16;
+        }
+    }
+
+    function currentMaxParallelImageRequests() {
+        return maxParallelImageRequestsForQualityMode(streamingConfig ? streamingConfig.qualityMode : QUALITY_MODE_BALANCED);
+    }
+
+    function desiredMapboxWorkerCount() {
+        const hardwareThreads = Number(
+            (window.navigator && window.navigator.hardwareConcurrency) || 0
+        );
+        if (Number.isFinite(hardwareThreads) && hardwareThreads >= 8) {
+            return 4;
+        }
+        if (Number.isFinite(hardwareThreads) && hardwareThreads >= 6) {
+            return 3;
+        }
+        return 2;
+    }
+
+    function configureMapboxRuntimeHints() {
+        if (!window.mapboxgl) {
+            return;
+        }
+
+        const desiredWorkerCount = desiredMapboxWorkerCount();
+        if (Number.isFinite(desiredWorkerCount) && desiredWorkerCount > 0) {
+            try {
+                window.mapboxgl.workerCount = desiredWorkerCount;
+            } catch (workerCountError) {
+                console.warn("[Streaming3D] workerCount hint rejected:", workerCountError);
+            }
+        }
+
+        const desiredMaxParallelImageRequests = currentMaxParallelImageRequests();
+        if (Number.isFinite(desiredMaxParallelImageRequests) && desiredMaxParallelImageRequests > 0) {
+            try {
+                window.mapboxgl.maxParallelImageRequests = desiredMaxParallelImageRequests;
+            } catch (imageRequestError) {
+                console.warn("[Streaming3D] maxParallelImageRequests hint rejected:", imageRequestError);
+            }
+        }
+
+        if (typeof window.mapboxgl.prewarm === "function") {
+            try {
+                window.mapboxgl.prewarm();
+            } catch (prewarmError) {
+                console.warn("[Streaming3D] prewarm failed:", prewarmError);
+            }
+        }
     }
 
     function shouldRenderBuildingOutlineInQualityMode(qualityMode) {
@@ -2748,6 +2846,28 @@
         createMap();
     }
 
+    function teardownCustomInteractionHandlers() {
+        if (typeof customWheelZoomHandlerTeardown === "function") {
+            customWheelZoomHandlerTeardown();
+        } else {
+            customWheelZoomHandlerInstalled = false;
+            pendingWheelZoomTarget = Number.NaN;
+            wheelZoomFrameScheduled = false;
+        }
+
+        if (typeof customRotateHandlerTeardown === "function") {
+            customRotateHandlerTeardown();
+        } else {
+            customRotateHandlerInstalled = false;
+            rightDragRotateActive = false;
+            rightDragRotateLastClientX = Number.NaN;
+            rightDragRotateLastClientY = Number.NaN;
+            pendingBearingDeltaDegrees = 0.0;
+            pendingPitchDeltaDegrees = 0.0;
+            rotateFrameScheduled = false;
+        }
+    }
+
     function rebuildMapForQualityProfileChange() {
         const preservedMapViewState =
             getCurrentMapViewState() ||
@@ -2755,6 +2875,7 @@
             defaultMapViewState;
         pendingMapViewState = preservedMapViewState;
 
+        teardownCustomInteractionHandlers();
         clearMissionDebugMarkers();
         clearMissionDirectionMarkers();
         removeAllVehicleMarkers();
@@ -5586,6 +5707,7 @@
             }
 
             mapboxgl.accessToken = streamingConfig.token;
+            configureMapboxRuntimeHints();
 
             const initialMapViewState =
                 normalizeMapViewState(window.__qgcMapViewState || pendingMapViewState) ||
