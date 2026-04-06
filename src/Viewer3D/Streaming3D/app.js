@@ -226,9 +226,10 @@
     const VEHICLE_TRAIL_GEOMETRY_REFRESH_INTERVAL_MS = 160;
     const VEHICLE_TRAIL_GEOMETRY_REFRESH_INTERVAL_MIN_MS = 100;
     const VEHICLE_TRAIL_GEOMETRY_REFRESH_INTERVAL_MAX_MS = 420;
-    const FIXED_WING_TAKEOFF_TRAIL_SMOOTH_DISTANCE_METERS = 240.0;
-    const FIXED_WING_TAKEOFF_TRAIL_SMOOTH_ALTITUDE_GAIN_METERS = 55.0;
-    const FIXED_WING_TAKEOFF_TRAIL_LATERAL_KEEP_RATIO = 0.18;
+    const FIXED_WING_TAKEOFF_TRAIL_DISTANCE_WINDOW_METERS = 240.0;
+    const FIXED_WING_TAKEOFF_TRAIL_ALTITUDE_WINDOW_METERS = 55.0;
+    const FIXED_WING_TAKEOFF_TRAIL_MIN_HORIZONTAL_STEP_METERS = 6.0;
+    const FIXED_WING_TAKEOFF_TRAIL_MIN_VERTICAL_STEP_METERS = 1.2;
     const DISARMED_POSITION_DEADBAND_METERS = 7.0;
     const DISARMED_ALTITUDE_DEADBAND_METERS = 2.0;
     const VEHICLE_INTERPOLATION_SNAP_DISTANCE_METERS = 120.0;
@@ -4303,136 +4304,6 @@
         }
     }
 
-    function smoothFixedWingTakeoffTrailSamples(history, samples) {
-        if (!history || !Array.isArray(samples) || samples.length < 3) {
-            return samples;
-        }
-
-        if (!history.takeoffSmoothingAnchorSample && samples[0]) {
-            history.takeoffSmoothingAnchorSample = Object.assign({}, samples[0]);
-        }
-
-        const startSample = history.takeoffSmoothingAnchorSample;
-        if (!startSample) {
-            return samples;
-        }
-
-        if (!history.takeoffSmoothingAxis) {
-            let referenceSample = null;
-            for (let i = 0; i < samples.length; i++) {
-                const candidate = samples[i];
-                if (!candidate) {
-                    continue;
-                }
-                const horizontalDistanceMeters = greatCircleDistanceMeters(
-                    startSample.latitude,
-                    startSample.longitude,
-                    candidate.latitude,
-                    candidate.longitude
-                );
-                if (Number.isFinite(horizontalDistanceMeters) && horizontalDistanceMeters >= 35.0) {
-                    referenceSample = candidate;
-                    break;
-                }
-            }
-            if (!referenceSample) {
-                return samples;
-            }
-
-            const startLocal = geoToLocalMeters(
-                startSample.latitude,
-                startSample.longitude,
-                startSample.latitude,
-                startSample.longitude
-            );
-            const referenceLocal = geoToLocalMeters(
-                startSample.latitude,
-                startSample.longitude,
-                referenceSample.latitude,
-                referenceSample.longitude
-            );
-            const axisLengthMeters = Math.hypot(referenceLocal.x - startLocal.x, referenceLocal.y - startLocal.y);
-            if (!Number.isFinite(axisLengthMeters) || axisLengthMeters < 1e-6) {
-                return samples;
-            }
-
-            history.takeoffSmoothingAxis = {
-                x: (referenceLocal.x - startLocal.x) / axisLengthMeters,
-                y: (referenceLocal.y - startLocal.y) / axisLengthMeters
-            };
-        }
-
-        const axis = history.takeoffSmoothingAxis;
-        if (!axis ||
-                !Number.isFinite(axis.x) ||
-                !Number.isFinite(axis.y)) {
-            return samples;
-        }
-
-        const axisUnitX = axis.x;
-        const axisUnitY = axis.y;
-        const normalUnitX = -axisUnitY;
-        const normalUnitY = axisUnitX;
-        const smoothedSamples = samples.slice();
-
-        for (let i = 1; i < smoothedSamples.length; i++) {
-            const sample = smoothedSamples[i];
-            if (!sample) {
-                continue;
-            }
-
-            const horizontalDistanceMeters = greatCircleDistanceMeters(
-                startSample.latitude,
-                startSample.longitude,
-                sample.latitude,
-                sample.longitude
-            );
-            const altitudeGainMeters = Math.abs(
-                Number(sample.renderAltitudeAmsl) - Number(startSample.renderAltitudeAmsl)
-            );
-            if (!Number.isFinite(horizontalDistanceMeters) ||
-                    horizontalDistanceMeters > FIXED_WING_TAKEOFF_TRAIL_SMOOTH_DISTANCE_METERS ||
-                    (Number.isFinite(altitudeGainMeters) && altitudeGainMeters > FIXED_WING_TAKEOFF_TRAIL_SMOOTH_ALTITUDE_GAIN_METERS)) {
-                break;
-            }
-
-            const localPoint = geoToLocalMeters(
-                startSample.latitude,
-                startSample.longitude,
-                sample.latitude,
-                sample.longitude
-            );
-            const alongTrackMeters = (localPoint.x * axisUnitX) + (localPoint.y * axisUnitY);
-            const crossTrackMeters = (localPoint.x * normalUnitX) + (localPoint.y * normalUnitY);
-            const adjustedCrossTrackMeters = crossTrackMeters * FIXED_WING_TAKEOFF_TRAIL_LATERAL_KEEP_RATIO;
-            const adjustedLocalX = (axisUnitX * alongTrackMeters) + (normalUnitX * adjustedCrossTrackMeters);
-            const adjustedLocalY = (axisUnitY * alongTrackMeters) + (normalUnitY * adjustedCrossTrackMeters);
-            const adjustedCoordinate = localMetersToGeo(
-                startSample.latitude,
-                startSample.longitude,
-                adjustedLocalX,
-                adjustedLocalY
-            );
-            const adjustedMercator = mapboxgl.MercatorCoordinate.fromLngLat(
-                { lng: adjustedCoordinate.longitude, lat: adjustedCoordinate.latitude },
-                sample.renderAltitudeAmsl
-            );
-            if (!adjustedMercator) {
-                continue;
-            }
-
-            smoothedSamples[i] = Object.assign({}, sample, {
-                latitude: adjustedCoordinate.latitude,
-                longitude: adjustedCoordinate.longitude,
-                x: adjustedMercator.x,
-                y: adjustedMercator.y,
-                z: adjustedMercator.z
-            });
-        }
-
-        return smoothedSamples;
-    }
-
     function recordVehicleTrailSample(normalizedVehicleState, nowMs) {
         if (!normalizedVehicleState || !window.mapboxgl) {
             return;
@@ -4459,8 +4330,6 @@
                 id: vehicleId,
                 color: vehicleTrailColorForId(vehicleId),
                 fixedWing: normalizedVehicleState.fixedWing === true,
-                takeoffSmoothingAnchorSample: null,
-                takeoffSmoothingAxis: null,
                 samples: []
             });
         }
@@ -4487,7 +4356,32 @@
         const verticalStepThreshold = Number.isFinite(Number(adaptiveConfig.verticalStepMeters))
             ? Number(adaptiveConfig.verticalStepMeters)
             : VEHICLE_TRAIL_MIN_VERTICAL_STEP_METERS;
+        let effectiveHorizontalStepThreshold = horizontalStepThreshold;
+        let effectiveVerticalStepThreshold = verticalStepThreshold;
         if (samples.length > 0) {
+            const firstSample = samples[0];
+            if (history.fixedWing === true && firstSample) {
+                const distanceFromLaunchMeters = greatCircleDistanceMeters(
+                    firstSample.latitude,
+                    firstSample.longitude,
+                    sample.latitude,
+                    sample.longitude
+                );
+                const altitudeFromLaunchMeters = Math.abs(sample.renderAltitudeAmsl - firstSample.renderAltitudeAmsl);
+                if (Number.isFinite(distanceFromLaunchMeters) &&
+                        distanceFromLaunchMeters <= FIXED_WING_TAKEOFF_TRAIL_DISTANCE_WINDOW_METERS &&
+                        (!Number.isFinite(altitudeFromLaunchMeters) || altitudeFromLaunchMeters <= FIXED_WING_TAKEOFF_TRAIL_ALTITUDE_WINDOW_METERS)) {
+                    effectiveHorizontalStepThreshold = Math.max(
+                        effectiveHorizontalStepThreshold,
+                        FIXED_WING_TAKEOFF_TRAIL_MIN_HORIZONTAL_STEP_METERS
+                    );
+                    effectiveVerticalStepThreshold = Math.max(
+                        effectiveVerticalStepThreshold,
+                        FIXED_WING_TAKEOFF_TRAIL_MIN_VERTICAL_STEP_METERS
+                    );
+                }
+            }
+
             const lastSample = samples[samples.length - 1];
             const horizontalStepMeters = greatCircleDistanceMeters(
                 lastSample.latitude,
@@ -4501,11 +4395,12 @@
                     ? Math.abs(normalizeDeltaLongitude(sample.heading - lastSample.heading))
                     : 0.0;
             const turningEnoughToKeepSample =
+                history.fixedWing !== true &&
                 Number.isFinite(headingDeltaDegrees) &&
                 headingDeltaDegrees >= 8.0 &&
-                horizontalStepMeters >= Math.max(0.35, horizontalStepThreshold * 0.35);
-            if (horizontalStepMeters < horizontalStepThreshold &&
-                    verticalStepMeters < verticalStepThreshold &&
+                horizontalStepMeters >= Math.max(0.35, effectiveHorizontalStepThreshold * 0.35);
+            if (horizontalStepMeters < effectiveHorizontalStepThreshold &&
+                    verticalStepMeters < effectiveVerticalStepThreshold &&
                     turningEnoughToKeepSample !== true) {
                 pruneVehicleTrailSamples(samples, nowMs);
                 return;
@@ -5151,9 +5046,7 @@
                     samples[samples.length - 1] = terminalSample;
                 }
             }
-            const renderSamples = history.fixedWing === true
-                ? smoothFixedWingTakeoffTrailSamples(history, samples)
-                : samples;
+            const renderSamples = samples;
             if (renderSamples.length < 2) {
                 continue;
             }
