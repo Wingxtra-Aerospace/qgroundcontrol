@@ -82,6 +82,7 @@
     let missionDebugMarkerStates = [];
     let missionDirectionMarkers = [];
     let vehicleTrailHistories = new Map();
+    let latestVehicleTelemetryStates = new Map();
     let vehicleStableRenderStates = new Map();
     let mapDeclutterLayerVisibilityCache = new Map();
     let lastTrailGeometryRefreshMs = 0;
@@ -109,6 +110,7 @@
     let appliedTerrainProfileKey = "";
     let appliedMapFadeDurationMs = 120;
     let appliedCrossSourceCollisions = true;
+    let pendingVehicleSymbolImages = new Set();
 
     const MIN_MAP_ZOOM = 2.0;
     const MAX_MAP_ZOOM = 20.0;
@@ -175,6 +177,16 @@
     const VEHICLE_TELEMETRY_VERTICAL_OFFSET_PX = 52;
     const VEHICLE_ALTITUDE_MISMATCH_TOLERANCE_METERS = 20.0;
     const MISSION_3D_LAYER_ID = "qgc-mission-3d";
+    const MISSION_LABEL_SOURCE_ID = "qgc-mission-labels";
+    const MISSION_LABEL_LAYER_ID = "qgc-mission-labels-layer";
+    const MISSION_DIRECTION_SOURCE_ID = "qgc-mission-direction";
+    const MISSION_DIRECTION_LAYER_ID = "qgc-mission-direction-layer";
+    const VEHICLE_SYMBOL_SOURCE_ID = "qgc-vehicle-symbols";
+    const VEHICLE_SYMBOL_LAYER_ID = "qgc-vehicle-symbols-layer";
+    const VEHICLE_NUMBER_SOURCE_ID = "qgc-vehicle-numbers";
+    const VEHICLE_NUMBER_LAYER_ID = "qgc-vehicle-numbers-layer";
+    const VEHICLE_TELEMETRY_SOURCE_ID = "qgc-vehicle-telemetry";
+    const VEHICLE_TELEMETRY_LAYER_ID = "qgc-vehicle-telemetry-layer";
     // Route and marker palette tuned for higher legibility and cleaner depth cues.
     const MISSION_ROUTE_COLOR = [0.9569, 0.6784, 0.2431, 0.97];
     const MISSION_ALTITUDE_COLOR = [0.9373, 0.9608, 1.0, 0.95];
@@ -1517,6 +1529,112 @@
         return normalizedColor || vehicleIconColorForId(vehicleId);
     }
 
+    function vehicleSymbolImageId(iconColor, edgeColor) {
+        const fillKey = String(iconColor || DEFAULT_VEHICLE_ICON_COLOR).replace(/[^0-9a-zA-Z]/g, "").toLowerCase();
+        const edgeKey = String(edgeColor || "#223242").replace(/[^0-9a-zA-Z]/g, "").toLowerCase();
+        return "qgc-vehicle-icon-" + fillKey + "-" + edgeKey;
+    }
+
+    function buildVehicleSymbolSvgDataUrl(iconColor, edgeColor) {
+        const fillColor = normalizeVehicleIconColor(iconColor, "active");
+        const strokeColor = edgeColor || deriveVehicleIconEdgeColor(fillColor, "active");
+        const svg = [
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 72 72\">",
+            "<path d=\"M35.5 2.118v51.573L1.118 70.882z\" fill=\"", fillColor, "\"/>",
+            "<path d=\"M35 4.236v49.146L2.236 69.764zM36 0 0 72l36-18z\" fill=\"", strokeColor, "\"/>",
+            "<path d=\"M36.5 53.691V2.118l34.382 68.764z\" fill=\"", fillColor, "\"/>",
+            "<path d=\"m37 4.236 32.764 65.528L37 53.382zM36 0v54l36 18z\" fill=\"", strokeColor, "\"/>",
+            "</svg>"
+        ].join("");
+        return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+    }
+
+    function directionArrowImageId() {
+        return "qgc-mission-direction-arrow";
+    }
+
+    function buildDirectionArrowSvgDataUrl() {
+        const svg = [
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">",
+            "<path d=\"M12 2 L17.4 16.2 L6.6 16.2 Z\" fill=\"", MISSION_DIRECTION_ARROW_COLOR, "\" fill-opacity=\"0.96\"/>",
+            "<path d=\"M12 3.6 L14.7 15.3 L12 15.3 Z\" fill=\"#ffffff\" fill-opacity=\"0.45\"/>",
+            "<ellipse cx=\"12\" cy=\"16.7\" rx=\"5.3\" ry=\"1.9\" fill=\"", MISSION_DIRECTION_ARROW_COLOR, "\" fill-opacity=\"0.82\"/>",
+            "<ellipse cx=\"12\" cy=\"16.7\" rx=\"5.1\" ry=\"1.6\" fill=\"none\" stroke=\"rgba(255,255,255,0.75)\" stroke-width=\"0.45\"/>",
+            "</svg>"
+        ].join("");
+        return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+    }
+
+    function ensureDirectionArrowImage() {
+        if (!map || !mapLoaded || !window.mapboxgl) {
+            return "";
+        }
+        const imageId = directionArrowImageId();
+        if (typeof map.hasImage === "function" && map.hasImage(imageId)) {
+            return imageId;
+        }
+        if (pendingVehicleSymbolImages.has(imageId)) {
+            return imageId;
+        }
+        pendingVehicleSymbolImages.add(imageId);
+        const image = new Image();
+        image.onload = function () {
+            pendingVehicleSymbolImages.delete(imageId);
+            if (!map || !mapLoaded || (typeof map.hasImage === "function" && map.hasImage(imageId))) {
+                return;
+            }
+            try {
+                map.addImage(imageId, image, { pixelRatio: 2 });
+                requestSceneRepaint();
+            } catch (addImageError) {
+                console.warn("[Streaming3D] direction arrow image add failed:", addImageError);
+            }
+        };
+        image.onerror = function (loadError) {
+            pendingVehicleSymbolImages.delete(imageId);
+            console.warn("[Streaming3D] direction arrow image load failed:", loadError);
+        };
+        image.src = buildDirectionArrowSvgDataUrl();
+        return imageId;
+    }
+
+    function ensureVehicleSymbolImage(iconColor, edgeColor) {
+        if (!map || !mapLoaded || !window.mapboxgl) {
+            return "";
+        }
+
+        const resolvedFillColor = normalizeVehicleIconColor(iconColor, "active");
+        const resolvedEdgeColor = edgeColor || deriveVehicleIconEdgeColor(resolvedFillColor, "active");
+        const imageId = vehicleSymbolImageId(resolvedFillColor, resolvedEdgeColor);
+        if (typeof map.hasImage === "function" && map.hasImage(imageId)) {
+            return imageId;
+        }
+        if (pendingVehicleSymbolImages.has(imageId)) {
+            return imageId;
+        }
+
+        pendingVehicleSymbolImages.add(imageId);
+        const image = new Image();
+        image.onload = function () {
+            pendingVehicleSymbolImages.delete(imageId);
+            if (!map || !mapLoaded || (typeof map.hasImage === "function" && map.hasImage(imageId))) {
+                return;
+            }
+            try {
+                map.addImage(imageId, image, { pixelRatio: 2 });
+                requestSceneRepaint();
+            } catch (addImageError) {
+                console.warn("[Streaming3D] vehicle icon image add failed:", addImageError);
+            }
+        };
+        image.onerror = function (loadError) {
+            pendingVehicleSymbolImages.delete(imageId);
+            console.warn("[Streaming3D] vehicle icon image load failed:", loadError);
+        };
+        image.src = buildVehicleSymbolSvgDataUrl(resolvedFillColor, resolvedEdgeColor);
+        return imageId;
+    }
+
     function normalizeVehicleState(vehicleState) {
         if (!vehicleState) {
             return null;
@@ -2357,6 +2475,16 @@
         missionDebugMarkers = [];
         missionDebugMarkerStates = [];
         lastMissionLabelLayoutMs = 0;
+
+        if (map && mapLoaded) {
+            const missionLabelSource = map.getSource(MISSION_LABEL_SOURCE_ID);
+            if (missionLabelSource && typeof missionLabelSource.setData === "function") {
+                missionLabelSource.setData({
+                    type: "FeatureCollection",
+                    features: []
+                });
+            }
+        }
     }
 
     function clearMissionDirectionMarkers() {
@@ -2366,6 +2494,16 @@
             }
         }
         missionDirectionMarkers = [];
+
+        if (map && mapLoaded) {
+            const missionDirectionSource = map.getSource(MISSION_DIRECTION_SOURCE_ID);
+            if (missionDirectionSource && typeof missionDirectionSource.setData === "function") {
+                missionDirectionSource.setData({
+                    type: "FeatureCollection",
+                    features: []
+                });
+            }
+        }
     }
 
     function missionLabelStepForZoom(zoom) {
@@ -2530,7 +2668,12 @@
             return false;
         }
 
-        if (layer.id === MISSION_3D_LAYER_ID) {
+        if (layer.id === MISSION_3D_LAYER_ID ||
+                layer.id === MISSION_LABEL_LAYER_ID ||
+                layer.id === MISSION_DIRECTION_LAYER_ID ||
+                layer.id === VEHICLE_SYMBOL_LAYER_ID ||
+                layer.id === VEHICLE_NUMBER_LAYER_ID ||
+                layer.id === VEHICLE_TELEMETRY_LAYER_ID) {
             return false;
         }
 
@@ -2581,11 +2724,8 @@
         // Declutter keeps core mission geometry (routes/points) and hides
         // auxiliary mission overlays (labels/direction markers).
         const showMissionOverlays = !declutterEnabled;
-        if (showMissionOverlays && ENABLE_MISSION_WAYPOINT_LABEL_LOD) {
-            applyMissionLabelLodAndOverlap();
-        }
-        setMarkerCollectionVisibility(missionDebugMarkers, showMissionOverlays);
-        setMarkerCollectionVisibility(missionDirectionMarkers, showMissionOverlays);
+        setLayerVisibilityIfPresent(MISSION_LABEL_LAYER_ID, showMissionOverlays);
+        setLayerVisibilityIfPresent(MISSION_DIRECTION_LAYER_ID, showMissionOverlays);
         applyBaseMapDeclutterState();
         if (map && mapLoaded) {
             requestSceneRepaint();
@@ -2608,37 +2748,16 @@
             return;
         }
 
-        for (const label of debugLabels) {
-            if (!label || !Number.isFinite(label.longitude) || !Number.isFinite(label.latitude)) {
-                continue;
-            }
-
-            const labelAltitude = Number.isFinite(label.altitudeAboveGround)
-                ? Math.max(0.0, label.altitudeAboveGround)
-                : 0.0;
-            const marker = new mapboxgl.Marker({
-                element: createMissionDebugMarkerElement(label.text || ""),
-                anchor: "left",
-                offset: [MISSION_LABEL_OFFSET_X_PX, 0],
-                pitchAlignment: "viewport",
-                rotationAlignment: "viewport",
-                altitude: labelAltitude
-            });
-            marker.setLngLat([label.longitude, label.latitude]);
-            if (typeof marker.setAltitude === "function") {
-                marker.setAltitude(labelAltitude);
-            }
-            marker.addTo(map);
-            missionDebugMarkers.push(marker);
-            missionDebugMarkerStates.push({
-                marker: marker,
-                element: marker.getElement ? marker.getElement() : null
-            });
+        if (!ensureMissionLabelLayer()) {
+            return;
         }
 
-        if (ENABLE_MISSION_WAYPOINT_LABEL_LOD) {
-            applyMissionLabelLodAndOverlap();
+        const missionLabelSource = map.getSource(MISSION_LABEL_SOURCE_ID);
+        if (!missionLabelSource || typeof missionLabelSource.setData !== "function") {
+            return;
         }
+
+        missionLabelSource.setData(buildMissionLabelFeatureCollection(debugLabels));
         applyDeclutterState();
     }
 
@@ -2655,34 +2774,11 @@
             return;
         }
 
-        for (const directionArrow of directionArrows) {
-            if (!directionArrow ||
-                    !Number.isFinite(directionArrow.longitude) ||
-                    !Number.isFinite(directionArrow.latitude)) {
-                continue;
-            }
-
-            const altitude = Number.isFinite(directionArrow.altitudeAboveGround)
-                ? Math.max(0.0, directionArrow.altitudeAboveGround)
-                : 0.0;
-            const marker = new mapboxgl.Marker({
-                element: createMissionDirectionMarkerElement(),
-                anchor: "center",
-                pitchAlignment: "map",
-                rotationAlignment: "map",
-                altitude: altitude
-            });
-            marker.setLngLat([directionArrow.longitude, directionArrow.latitude]);
-            if (typeof marker.setRotation === "function") {
-                marker.setRotation(Number.isFinite(directionArrow.bearingDegrees) ? directionArrow.bearingDegrees : 0.0);
-            }
-            if (typeof marker.setAltitude === "function") {
-                marker.setAltitude(altitude);
-            }
-            marker.addTo(map);
-            missionDirectionMarkers.push(marker);
+        if (!ensureMissionDirectionLayer()) {
+            return;
         }
 
+        setMissionDirectionFeatureCollection(directionArrows);
         applyDeclutterState();
     }
 
@@ -2714,29 +2810,6 @@
         }
 
         if (vehicleIconScaleChanged) {
-            for (const marker of vehicleMarkers.values()) {
-                if (!marker || typeof marker.getElement !== "function") {
-                    continue;
-                }
-                const markerElement = marker.getElement();
-                if (!markerElement) {
-                    continue;
-                }
-                const vehicleId = markerElement.dataset && markerElement.dataset.vehicleId
-                    ? markerElement.dataset.vehicleId
-                    : "active";
-                const currentIconColor = markerElement.dataset && markerElement.dataset.iconColor
-                    ? markerElement.dataset.iconColor
-                    : vehicleIconColorForId(vehicleId);
-                updateVehicleMarkerIcon(
-                    markerElement,
-                    markerElement.dataset && markerElement.dataset.iconSource
-                        ? markerElement.dataset.iconSource
-                        : DEFAULT_VEHICLE_ICON_SOURCE,
-                    currentIconColor
-                );
-            }
-
             for (const numberMarker of vehicleNumberMarkers.values()) {
                 if (!numberMarker || typeof numberMarker.setOffset !== "function") {
                     continue;
@@ -2755,6 +2828,15 @@
         if (qualityModeChanged) {
             rebuildMapForQualityProfileChange();
             return;
+        }
+
+        if (vehicleIconScaleChanged) {
+            const vehiclesPayload = Array.isArray(window.__qgcVehiclesState)
+                ? window.__qgcVehiclesState
+                : (pendingVehicleState || (window.__qgcVehicleState ? [window.__qgcVehicleState] : []));
+            if (Array.isArray(vehiclesPayload) && vehiclesPayload.length > 0) {
+                applyVehiclesState(vehiclesPayload);
+            }
         }
 
         if (trailThicknessScaleChanged || qualityModeChanged) {
@@ -2868,6 +2950,397 @@
         }
     }
 
+    function ensureMissionLabelLayer() {
+        if (!map || !mapLoaded) {
+            return false;
+        }
+
+        if (!map.getSource(MISSION_LABEL_SOURCE_ID)) {
+            map.addSource(MISSION_LABEL_SOURCE_ID, {
+                type: "geojson",
+                data: {
+                    type: "FeatureCollection",
+                    features: []
+                }
+            });
+        }
+
+        if (!map.getLayer(MISSION_LABEL_LAYER_ID)) {
+            map.addLayer({
+                id: MISSION_LABEL_LAYER_ID,
+                type: "symbol",
+                source: MISSION_LABEL_SOURCE_ID,
+                layout: {
+                    "symbol-placement": "point",
+                    "symbol-z-order": "auto",
+                    "symbol-z-elevate": true,
+                    "symbol-elevation-reference": "ground",
+                    "text-field": ["coalesce", ["get", "labelText"], ""],
+                    "text-font": ["Open Sans Semibold", "Arial Unicode MS Regular"],
+                    "text-size": [
+                        "interpolate", ["linear"], ["zoom"],
+                        8.5, 10.0,
+                        13.5, 10.8,
+                        16.5, 11.8
+                    ],
+                    "text-line-height": 1.15,
+                    "text-letter-spacing": 0.01,
+                    "text-anchor": "left",
+                    "text-offset": [0.9, 0.0],
+                    "text-pitch-alignment": "viewport",
+                    "text-rotation-alignment": "viewport",
+                    "text-allow-overlap": true,
+                    "text-ignore-placement": true
+                },
+                paint: {
+                    "text-color": "#f6f9ff",
+                    "text-halo-color": "rgba(13, 20, 32, 0.92)",
+                    "text-halo-width": 2.0,
+                    "text-halo-blur": 0.3,
+                    "symbol-z-offset": ["coalesce", ["get", "altitudeAboveGround"], 0.0]
+                }
+            });
+        }
+
+        return !!map.getLayer(MISSION_LABEL_LAYER_ID);
+    }
+
+    function ensureVehicleSymbolLayer() {
+        if (!map || !mapLoaded) {
+            return false;
+        }
+
+        if (!map.getSource(VEHICLE_SYMBOL_SOURCE_ID)) {
+            map.addSource(VEHICLE_SYMBOL_SOURCE_ID, {
+                type: "geojson",
+                data: {
+                    type: "FeatureCollection",
+                    features: []
+                }
+            });
+        }
+
+        if (!map.getLayer(VEHICLE_SYMBOL_LAYER_ID)) {
+            map.addLayer({
+                id: VEHICLE_SYMBOL_LAYER_ID,
+                type: "symbol",
+                source: VEHICLE_SYMBOL_SOURCE_ID,
+                layout: {
+                    "symbol-placement": "point",
+                    "symbol-z-order": "auto",
+                    "symbol-z-elevate": true,
+                    "symbol-elevation-reference": "ground",
+                    "icon-image": ["coalesce", ["get", "iconImageId"], ""],
+                    "icon-size": ["coalesce", ["get", "iconScale"], 1.0],
+                    "icon-rotate": ["coalesce", ["get", "heading"], 0.0],
+                    "icon-anchor": "center",
+                    "icon-rotation-alignment": "map",
+                    "icon-pitch-alignment": "map",
+                    "icon-allow-overlap": true,
+                    "icon-ignore-placement": true
+                },
+                paint: {
+                    "icon-opacity": 1.0,
+                    "symbol-z-offset": ["coalesce", ["get", "altitudeAboveGround"], 0.0]
+                }
+            });
+        }
+
+        return !!map.getLayer(VEHICLE_SYMBOL_LAYER_ID);
+    }
+
+    function ensureMissionDirectionLayer() {
+        if (!map || !mapLoaded) {
+            return false;
+        }
+
+        if (!map.getSource(MISSION_DIRECTION_SOURCE_ID)) {
+            map.addSource(MISSION_DIRECTION_SOURCE_ID, {
+                type: "geojson",
+                data: {
+                    type: "FeatureCollection",
+                    features: []
+                }
+            });
+        }
+
+        ensureDirectionArrowImage();
+        if (!map.getLayer(MISSION_DIRECTION_LAYER_ID)) {
+            map.addLayer({
+                id: MISSION_DIRECTION_LAYER_ID,
+                type: "symbol",
+                source: MISSION_DIRECTION_SOURCE_ID,
+                layout: {
+                    "symbol-placement": "point",
+                    "symbol-z-order": "auto",
+                    "symbol-z-elevate": true,
+                    "symbol-elevation-reference": "ground",
+                    "icon-image": directionArrowImageId(),
+                    "icon-size": 0.92,
+                    "icon-rotate": ["coalesce", ["get", "bearingDegrees"], 0.0],
+                    "icon-anchor": "center",
+                    "icon-rotation-alignment": "map",
+                    "icon-pitch-alignment": "map",
+                    "icon-allow-overlap": true,
+                    "icon-ignore-placement": true
+                },
+                paint: {
+                    "icon-opacity": 1.0,
+                    "symbol-z-offset": ["coalesce", ["get", "altitudeAboveGround"], 0.0]
+                }
+            });
+        }
+
+        return !!map.getLayer(MISSION_DIRECTION_LAYER_ID);
+    }
+
+    function ensureVehicleNumberLayer() {
+        if (!map || !mapLoaded) {
+            return false;
+        }
+
+        if (!map.getSource(VEHICLE_NUMBER_SOURCE_ID)) {
+            map.addSource(VEHICLE_NUMBER_SOURCE_ID, {
+                type: "geojson",
+                data: {
+                    type: "FeatureCollection",
+                    features: []
+                }
+            });
+        }
+
+        if (!map.getLayer(VEHICLE_NUMBER_LAYER_ID)) {
+            map.addLayer({
+                id: VEHICLE_NUMBER_LAYER_ID,
+                type: "symbol",
+                source: VEHICLE_NUMBER_SOURCE_ID,
+                layout: {
+                    "symbol-placement": "point",
+                    "symbol-z-order": "auto",
+                    "symbol-z-elevate": true,
+                    "symbol-elevation-reference": "ground",
+                    "text-field": ["coalesce", ["get", "numberText"], ""],
+                    "text-font": ["Open Sans Bold", "Arial Unicode MS Regular"],
+                    "text-size": 11.5,
+                    "text-anchor": "bottom",
+                    "text-offset": [0.0, -0.55],
+                    "text-pitch-alignment": "viewport",
+                    "text-rotation-alignment": "viewport",
+                    "text-allow-overlap": true,
+                    "text-ignore-placement": true
+                },
+                paint: {
+                    "text-color": "#f5fbff",
+                    "text-halo-color": "rgba(9, 15, 26, 0.98)",
+                    "text-halo-width": 3.2,
+                    "text-halo-blur": 0.4,
+                    "symbol-z-offset": ["coalesce", ["get", "altitudeAboveGround"], 0.0]
+                }
+            });
+        }
+
+        return !!map.getLayer(VEHICLE_NUMBER_LAYER_ID);
+    }
+
+    function ensureVehicleTelemetryLayer() {
+        if (!map || !mapLoaded) {
+            return false;
+        }
+
+        if (!map.getSource(VEHICLE_TELEMETRY_SOURCE_ID)) {
+            map.addSource(VEHICLE_TELEMETRY_SOURCE_ID, {
+                type: "geojson",
+                data: {
+                    type: "FeatureCollection",
+                    features: []
+                }
+            });
+        }
+
+        if (!map.getLayer(VEHICLE_TELEMETRY_LAYER_ID)) {
+            map.addLayer({
+                id: VEHICLE_TELEMETRY_LAYER_ID,
+                type: "symbol",
+                source: VEHICLE_TELEMETRY_SOURCE_ID,
+                layout: {
+                    "symbol-placement": "point",
+                    "symbol-z-order": "auto",
+                    "symbol-z-elevate": true,
+                    "symbol-elevation-reference": "ground",
+                    "text-field": ["coalesce", ["get", "telemetryText"], ""],
+                    "text-font": ["Open Sans Semibold", "Arial Unicode MS Regular"],
+                    "text-size": 10.3,
+                    "text-line-height": 1.18,
+                    "text-anchor": "bottom",
+                    "text-offset": [0.0, -3.2],
+                    "text-max-width": 17,
+                    "text-pitch-alignment": "viewport",
+                    "text-rotation-alignment": "viewport",
+                    "text-allow-overlap": true,
+                    "text-ignore-placement": true
+                },
+                paint: {
+                    "text-color": "#f4fbff",
+                    "text-halo-color": "rgba(10, 18, 31, 0.96)",
+                    "text-halo-width": 4.4,
+                    "text-halo-blur": 0.5,
+                    "symbol-z-offset": ["coalesce", ["get", "altitudeAboveGround"], 0.0]
+                }
+            });
+        }
+
+        return !!map.getLayer(VEHICLE_TELEMETRY_LAYER_ID);
+    }
+
+    function buildMissionLabelFeatureCollection(debugLabels) {
+        const features = [];
+        if (!Array.isArray(debugLabels)) {
+            return {
+                type: "FeatureCollection",
+                features: features
+            };
+        }
+
+        for (const label of debugLabels) {
+            if (!label || !Number.isFinite(label.longitude) || !Number.isFinite(label.latitude)) {
+                continue;
+            }
+            features.push({
+                type: "Feature",
+                geometry: {
+                    type: "Point",
+                    coordinates: [label.longitude, label.latitude]
+                },
+                properties: {
+                    labelText: String(label.text || ""),
+                    altitudeAboveGround: Number.isFinite(label.altitudeAboveGround)
+                        ? Math.max(0.0, Number(label.altitudeAboveGround))
+                        : 0.0
+                }
+            });
+        }
+
+        return {
+            type: "FeatureCollection",
+            features: features
+        };
+    }
+
+    function buildVehicleSymbolFeatureCollection(vehicleFeatures) {
+        return {
+            type: "FeatureCollection",
+            features: Array.isArray(vehicleFeatures) ? vehicleFeatures : []
+        };
+    }
+
+    function buildMissionDirectionFeatureCollection(directionArrows) {
+        const features = [];
+        if (!Array.isArray(directionArrows)) {
+            return {
+                type: "FeatureCollection",
+                features: features
+            };
+        }
+
+        for (const directionArrow of directionArrows) {
+            if (!directionArrow ||
+                    !Number.isFinite(directionArrow.longitude) ||
+                    !Number.isFinite(directionArrow.latitude)) {
+                continue;
+            }
+            features.push({
+                type: "Feature",
+                geometry: {
+                    type: "Point",
+                    coordinates: [directionArrow.longitude, directionArrow.latitude]
+                },
+                properties: {
+                    altitudeAboveGround: Number.isFinite(directionArrow.altitudeAboveGround)
+                        ? Math.max(0.0, Number(directionArrow.altitudeAboveGround))
+                        : 0.0,
+                    bearingDegrees: Number.isFinite(directionArrow.bearingDegrees)
+                        ? Number(directionArrow.bearingDegrees)
+                        : 0.0
+                }
+            });
+        }
+
+        return {
+            type: "FeatureCollection",
+            features: features
+        };
+    }
+
+    function buildVehicleNumberFeatureCollection(vehicleFeatures) {
+        return {
+            type: "FeatureCollection",
+            features: Array.isArray(vehicleFeatures) ? vehicleFeatures : []
+        };
+    }
+
+    function buildVehicleTelemetryFeatureCollection(vehicleFeatures) {
+        return {
+            type: "FeatureCollection",
+            features: Array.isArray(vehicleFeatures) ? vehicleFeatures : []
+        };
+    }
+
+    function setVehicleSymbolFeatureCollection(vehicleFeatures) {
+        if (!map || !mapLoaded) {
+            return;
+        }
+        if (!ensureVehicleSymbolLayer()) {
+            return;
+        }
+
+        const source = map.getSource(VEHICLE_SYMBOL_SOURCE_ID);
+        if (source && typeof source.setData === "function") {
+            source.setData(buildVehicleSymbolFeatureCollection(vehicleFeatures));
+        }
+    }
+
+    function setMissionDirectionFeatureCollection(directionArrows) {
+        if (!map || !mapLoaded) {
+            return;
+        }
+        if (!ensureMissionDirectionLayer()) {
+            return;
+        }
+
+        const source = map.getSource(MISSION_DIRECTION_SOURCE_ID);
+        if (source && typeof source.setData === "function") {
+            source.setData(buildMissionDirectionFeatureCollection(directionArrows));
+        }
+    }
+
+    function setVehicleNumberFeatureCollection(vehicleFeatures) {
+        if (!map || !mapLoaded) {
+            return;
+        }
+        if (!ensureVehicleNumberLayer()) {
+            return;
+        }
+
+        const source = map.getSource(VEHICLE_NUMBER_SOURCE_ID);
+        if (source && typeof source.setData === "function") {
+            source.setData(buildVehicleNumberFeatureCollection(vehicleFeatures));
+        }
+    }
+
+    function setVehicleTelemetryFeatureCollection(vehicleFeatures) {
+        if (!map || !mapLoaded) {
+            return;
+        }
+        if (!ensureVehicleTelemetryLayer()) {
+            return;
+        }
+
+        const source = map.getSource(VEHICLE_TELEMETRY_SOURCE_ID);
+        if (source && typeof source.setData === "function") {
+            source.setData(buildVehicleTelemetryFeatureCollection(vehicleFeatures));
+        }
+    }
+
     function rebuildMapForQualityProfileChange() {
         const preservedMapViewState =
             getCurrentMapViewState() ||
@@ -2879,6 +3352,7 @@
         clearMissionDebugMarkers();
         clearMissionDirectionMarkers();
         removeAllVehicleMarkers();
+        pendingVehicleSymbolImages.clear();
         mapDeclutterLayerVisibilityCache.clear();
         buildingLayersVisible = null;
         repaintScheduled = false;
@@ -3369,57 +3843,34 @@
     }
 
     function removeVehicleMarkerById(vehicleId) {
-        const marker = vehicleMarkers.get(vehicleId);
-        if (!marker) {
-            removeVehicleNumberMarkerById(vehicleId);
-            removeVehicleTelemetryMarkerById(vehicleId);
-            return;
-        }
-        marker.remove();
         vehicleMarkers.delete(vehicleId);
         removeVehicleNumberMarkerById(vehicleId);
         removeVehicleTelemetryMarkerById(vehicleId);
     }
 
     function removeAllVehicleMarkers() {
-        for (const marker of vehicleMarkers.values()) {
-            marker.remove();
-        }
         vehicleMarkers.clear();
+        setVehicleSymbolFeatureCollection([]);
         removeAllVehicleNumberMarkers();
         removeAllVehicleTelemetryMarkers();
     }
 
     function removeVehicleNumberMarkerById(vehicleId) {
-        const marker = vehicleNumberMarkers.get(vehicleId);
-        if (!marker) {
-            return;
-        }
-        marker.remove();
         vehicleNumberMarkers.delete(vehicleId);
     }
 
     function removeAllVehicleNumberMarkers() {
-        for (const marker of vehicleNumberMarkers.values()) {
-            marker.remove();
-        }
         vehicleNumberMarkers.clear();
+        setVehicleNumberFeatureCollection([]);
     }
 
     function removeVehicleTelemetryMarkerById(vehicleId) {
-        const marker = vehicleTelemetryMarkers.get(vehicleId);
-        if (!marker) {
-            return;
-        }
-        marker.remove();
         vehicleTelemetryMarkers.delete(vehicleId);
     }
 
     function removeAllVehicleTelemetryMarkers() {
-        for (const marker of vehicleTelemetryMarkers.values()) {
-            marker.remove();
-        }
         vehicleTelemetryMarkers.clear();
+        setVehicleTelemetryFeatureCollection([]);
     }
 
     function vehicleTrailColorForId(vehicleId) {
@@ -3429,6 +3880,7 @@
 
     function clearVehicleTrailHistory() {
         vehicleTrailHistories.clear();
+        latestVehicleTelemetryStates.clear();
         vehicleStableRenderStates.clear();
         lastTrailGeometryRefreshMs = 0;
         if (missionLayerState) {
@@ -3536,6 +3988,9 @@
             z: mercatorPoint.z,
             latitude: latitude,
             longitude: longitude,
+            heading: Number.isFinite(Number(normalizedVehicleState.heading))
+                ? normalizeHeadingDegrees(Number(normalizedVehicleState.heading))
+                : Number.NaN,
             renderAltitudeAmsl: renderAltitudeAmsl,
             timestampMs: nowMs
         };
@@ -3557,15 +4012,17 @@
                 sample.longitude
             );
             const verticalStepMeters = Math.abs(sample.renderAltitudeAmsl - lastSample.renderAltitudeAmsl);
+            const headingDeltaDegrees =
+                Number.isFinite(lastSample.heading) && Number.isFinite(sample.heading)
+                    ? Math.abs(normalizeDeltaLongitude(sample.heading - lastSample.heading))
+                    : 0.0;
+            const turningEnoughToKeepSample =
+                Number.isFinite(headingDeltaDegrees) &&
+                headingDeltaDegrees >= 8.0 &&
+                horizontalStepMeters >= Math.max(0.35, horizontalStepThreshold * 0.35);
             if (horizontalStepMeters < horizontalStepThreshold &&
-                    verticalStepMeters < verticalStepThreshold) {
-                lastSample.x = sample.x;
-                lastSample.y = sample.y;
-                lastSample.z = sample.z;
-                lastSample.latitude = sample.latitude;
-                lastSample.longitude = sample.longitude;
-                lastSample.renderAltitudeAmsl = sample.renderAltitudeAmsl;
-                lastSample.timestampMs = nowMs;
+                    verticalStepMeters < verticalStepThreshold &&
+                    turningEnoughToKeepSample !== true) {
                 pruneVehicleTrailSamples(samples, nowMs);
                 return;
             }
@@ -3576,77 +4033,18 @@
     }
 
     function ensureVehicleMarker(vehicleId) {
-        if (!map || !mapLoaded || !window.mapboxgl) {
-            return null;
-        }
-
-        const existingMarker = vehicleMarkers.get(vehicleId);
-        if (existingMarker) {
-            return existingMarker;
-        }
-
-        const markerElement = createVehicleMarkerElement(vehicleId);
-        updateVehicleMarkerIcon(
-            markerElement,
-            DEFAULT_VEHICLE_ICON_SOURCE,
-            vehicleIconColorForId(vehicleId)
-        );
-
-        const marker = new mapboxgl.Marker({
-            element: markerElement,
-            anchor: "center",
-            pitchAlignment: "map",
-            rotationAlignment: "map"
-        });
-        vehicleMarkers.set(vehicleId, marker);
-        return marker;
+        return null;
     }
 
     function ensureVehicleNumberMarker(vehicleId) {
-        if (!map || !mapLoaded || !window.mapboxgl) {
-            return null;
-        }
-
-        const existingMarker = vehicleNumberMarkers.get(vehicleId);
-        if (existingMarker) {
-            return existingMarker;
-        }
-
-        const element = createVehicleNumberElement(vehicleId);
-        const marker = new mapboxgl.Marker({
-            element: element,
-            anchor: "center",
-            offset: [0, -effectiveVehicleNumberOffsetPx()],
-            pitchAlignment: "viewport",
-            rotationAlignment: "viewport"
-        });
-        vehicleNumberMarkers.set(vehicleId, marker);
-        return marker;
+        return null;
     }
 
     function ensureVehicleTelemetryMarker(vehicleId) {
-        if (!map || !mapLoaded || !window.mapboxgl) {
-            return null;
-        }
-
-        const existingMarker = vehicleTelemetryMarkers.get(vehicleId);
-        if (existingMarker) {
-            return existingMarker;
-        }
-
-        const element = createVehicleTelemetryElement(vehicleId);
-        const marker = new mapboxgl.Marker({
-            element: element,
-            anchor: "center",
-            offset: [0, -effectiveVehicleTelemetryOffsetPx()],
-            pitchAlignment: "viewport",
-            rotationAlignment: "viewport"
-        });
-        vehicleTelemetryMarkers.set(vehicleId, marker);
-        return marker;
+        return null;
     }
 
-    function applySingleVehicleState(normalizedVehicleState, telemetryVehicleState, refreshDomOverlays) {
+    function applySingleVehicleState(normalizedVehicleState, telemetryVehicleState, vehicleSymbolFeatures, vehicleNumberFeatures, vehicleTelemetryFeatures) {
         if (!normalizedVehicleState) {
             return false;
         }
@@ -3655,70 +4053,58 @@
         const telemetryState = telemetryVehicleState || normalizedVehicleState;
         const altitudeMetrics = resolveVehicleAltitudeMetrics(telemetryState);
         const visualAltitudeAboveSurface = resolveVehicleMarkerAltitudeAboveRenderedSurface(telemetryState);
-        const marker = ensureVehicleMarker(vehicleId);
-        const numberMarker = ensureVehicleNumberMarker(vehicleId);
-        const telemetryMarker = vehicleTelemetryOverlayEnabled === true
-            ? ensureVehicleTelemetryMarker(vehicleId)
-            : null;
-        if (!marker) {
-            return false;
+
+        if (Array.isArray(vehicleSymbolFeatures)) {
+            const iconColor = normalizeVehicleIconColor(normalizedVehicleState.iconColor, vehicleId);
+            const edgeColor = deriveVehicleIconEdgeColor(iconColor, vehicleId);
+            const iconImageId = ensureVehicleSymbolImage(iconColor, edgeColor);
+            vehicleSymbolFeatures.push({
+                type: "Feature",
+                geometry: {
+                    type: "Point",
+                    coordinates: [telemetryState.longitude, telemetryState.latitude]
+                },
+                properties: {
+                    vehicleId: String(vehicleId),
+                    heading: Number.isFinite(Number(telemetryState.heading)) ? Number(telemetryState.heading) : 0.0,
+                    altitudeAboveGround: Number.isFinite(visualAltitudeAboveSurface) ? visualAltitudeAboveSurface : 0.0,
+                    iconImageId: iconImageId,
+                    iconScale: effectiveVehicleMarkerSizePx() / 72.0
+                }
+            });
         }
 
-        updateVehicleMarkerIcon(
-            marker.getElement ? marker.getElement() : null,
-            normalizedVehicleState.iconSource,
-            normalizedVehicleState.iconColor
-        );
-        marker.setLngLat([telemetryState.longitude, telemetryState.latitude]);
-        if (typeof marker.setRotation === "function") {
-            marker.setRotation(telemetryState.heading);
-        }
-        if (typeof marker.setAltitude === "function") {
-            marker.setAltitude(visualAltitudeAboveSurface);
-        }
-        if (!marker._map) {
-            marker.addTo(map);
+        const numberText = vehicleNumberTextFromId(vehicleId);
+        if (Array.isArray(vehicleNumberFeatures) && numberText.length > 0) {
+            vehicleNumberFeatures.push({
+                type: "Feature",
+                geometry: {
+                    type: "Point",
+                    coordinates: [telemetryState.longitude, telemetryState.latitude]
+                },
+                properties: {
+                    numberText: numberText,
+                    altitudeAboveGround: Number.isFinite(visualAltitudeAboveSurface) ? visualAltitudeAboveSurface : 0.0
+                }
+            });
         }
 
-        if (numberMarker) {
-            if (refreshDomOverlays === true || !numberMarker._map) {
-                updateVehicleNumberElement(
-                    numberMarker.getElement ? numberMarker.getElement() : null,
-                    vehicleId
-                );
-                if (typeof numberMarker.setOffset === "function") {
-                    numberMarker.setOffset([0, -effectiveVehicleNumberOffsetPx()]);
-                }
-                numberMarker.setLngLat([telemetryState.longitude, telemetryState.latitude]);
-                if (typeof numberMarker.setAltitude === "function") {
-                    numberMarker.setAltitude(visualAltitudeAboveSurface);
-                }
-                if (!numberMarker._map) {
-                    numberMarker.addTo(map);
-                }
+        if (vehicleTelemetryOverlayEnabled === true &&
+                Array.isArray(vehicleTelemetryFeatures)) {
+            const telemetryText = vehicleTelemetryTextFromState(telemetryState, altitudeMetrics);
+            if (telemetryText.length > 0) {
+                vehicleTelemetryFeatures.push({
+                    type: "Feature",
+                    geometry: {
+                        type: "Point",
+                        coordinates: [telemetryState.longitude, telemetryState.latitude]
+                    },
+                    properties: {
+                        telemetryText: telemetryText,
+                        altitudeAboveGround: Number.isFinite(visualAltitudeAboveSurface) ? visualAltitudeAboveSurface : 0.0
+                    }
+                });
             }
-        }
-
-        if (telemetryMarker) {
-            if (refreshDomOverlays === true || !telemetryMarker._map) {
-                updateVehicleTelemetryElement(
-                    telemetryMarker.getElement ? telemetryMarker.getElement() : null,
-                    telemetryState,
-                    altitudeMetrics
-                );
-                if (typeof telemetryMarker.setOffset === "function") {
-                    telemetryMarker.setOffset([0, -effectiveVehicleTelemetryOffsetPx()]);
-                }
-                telemetryMarker.setLngLat([telemetryState.longitude, telemetryState.latitude]);
-                if (typeof telemetryMarker.setAltitude === "function") {
-                    telemetryMarker.setAltitude(visualAltitudeAboveSurface);
-                }
-                if (!telemetryMarker._map) {
-                    telemetryMarker.addTo(map);
-                }
-            }
-        } else {
-            removeVehicleTelemetryMarkerById(vehicleId);
         }
 
         return true;
@@ -3731,39 +4117,27 @@
         }
 
         const normalizedStates = normalizeVehiclesState(vehicleStates, false);
-        const activeIds = new Set();
+        const telemetryFeatures = [];
         for (const normalizedState of normalizedStates) {
-            const vehicleId = normalizedState.id || "active";
-            activeIds.add(vehicleId);
             const altitudeMetrics = resolveVehicleAltitudeMetrics(normalizedState);
             const visualAltitudeAboveSurface = resolveVehicleMarkerAltitudeAboveRenderedSurface(normalizedState);
-            const telemetryMarker = ensureVehicleTelemetryMarker(vehicleId);
-            if (!telemetryMarker) {
+            const telemetryText = vehicleTelemetryTextFromState(normalizedState, altitudeMetrics);
+            if (telemetryText.length <= 0) {
                 continue;
             }
-
-            updateVehicleTelemetryElement(
-                telemetryMarker.getElement ? telemetryMarker.getElement() : null,
-                normalizedState,
-                altitudeMetrics
-            );
-            if (typeof telemetryMarker.setOffset === "function") {
-                telemetryMarker.setOffset([0, -effectiveVehicleTelemetryOffsetPx()]);
-            }
-            telemetryMarker.setLngLat([normalizedState.longitude, normalizedState.latitude]);
-            if (typeof telemetryMarker.setAltitude === "function") {
-                telemetryMarker.setAltitude(visualAltitudeAboveSurface);
-            }
-            if (!telemetryMarker._map) {
-                telemetryMarker.addTo(map);
-            }
+            telemetryFeatures.push({
+                type: "Feature",
+                geometry: {
+                    type: "Point",
+                    coordinates: [normalizedState.longitude, normalizedState.latitude]
+                },
+                properties: {
+                    telemetryText: telemetryText,
+                    altitudeAboveGround: Number.isFinite(visualAltitudeAboveSurface) ? visualAltitudeAboveSurface : 0.0
+                }
+            });
         }
-
-        for (const markerId of Array.from(vehicleTelemetryMarkers.keys())) {
-            if (!activeIds.has(markerId)) {
-                removeVehicleTelemetryMarkerById(markerId);
-            }
-        }
+        setVehicleTelemetryFeatureCollection(telemetryFeatures);
     }
 
     function applyVehiclesState(vehicleStates) {
@@ -3783,17 +4157,33 @@
         if (normalizedStates.length > 0 && !map.getLayer(MISSION_3D_LAYER_ID)) {
             ensureMission3DLayer();
         }
+        ensureVehicleSymbolLayer();
+        ensureVehicleNumberLayer();
+        ensureVehicleTelemetryLayer();
 
         const activeIds = new Set();
+        const vehicleSymbolFeatures = [];
+        const vehicleNumberFeatures = [];
+        const vehicleTelemetryFeatures = [];
         const nowMs = Date.now();
-        const refreshDomOverlays = shouldRefreshVehicleDomOverlays(nowMs);
         for (const normalizedState of normalizedStates) {
             const vehicleId = normalizedState.id || "active";
             activeIds.add(vehicleId);
             const telemetryState = telemetryStateById.get(vehicleId) || normalizedState;
-            applySingleVehicleState(normalizedState, telemetryState, refreshDomOverlays);
+            latestVehicleTelemetryStates.set(vehicleId, telemetryState);
+            applySingleVehicleState(
+                normalizedState,
+                telemetryState,
+                vehicleSymbolFeatures,
+                vehicleNumberFeatures,
+                vehicleTelemetryFeatures
+            );
             recordVehicleTrailSample(telemetryState, nowMs);
         }
+
+        setVehicleSymbolFeatureCollection(vehicleSymbolFeatures);
+        setVehicleNumberFeatureCollection(vehicleNumberFeatures);
+        setVehicleTelemetryFeatureCollection(vehicleTelemetryFeatures);
 
         for (const markerId of Array.from(vehicleMarkers.keys())) {
             if (!activeIds.has(markerId)) {
@@ -3801,15 +4191,15 @@
             }
         }
 
-        for (const markerId of Array.from(vehicleTelemetryMarkers.keys())) {
-            if (!activeIds.has(markerId)) {
-                removeVehicleTelemetryMarkerById(markerId);
-            }
-        }
-
         for (const trailVehicleId of Array.from(vehicleTrailHistories.keys())) {
             if (!activeIds.has(trailVehicleId)) {
                 vehicleTrailHistories.delete(trailVehicleId);
+            }
+        }
+
+        for (const telemetryVehicleId of Array.from(latestVehicleTelemetryStates.keys())) {
+            if (!activeIds.has(telemetryVehicleId)) {
+                latestVehicleTelemetryStates.delete(telemetryVehicleId);
             }
         }
 
@@ -4216,6 +4606,40 @@
         };
     }
 
+    function createTrailTerminalSample(normalizedVehicleState) {
+        if (!normalizedVehicleState || !window.mapboxgl) {
+            return null;
+        }
+
+        const latitude = Number(normalizedVehicleState.latitude);
+        const longitude = Number(normalizedVehicleState.longitude);
+        if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+            return null;
+        }
+
+        const renderAltitudeAmsl = resolveVehicleRenderAltitudeAmsl(normalizedVehicleState);
+        const mercatorPoint = mapboxgl.MercatorCoordinate.fromLngLat(
+            { lng: longitude, lat: latitude },
+            renderAltitudeAmsl
+        );
+        if (!mercatorPoint) {
+            return null;
+        }
+
+        return {
+            x: mercatorPoint.x,
+            y: mercatorPoint.y,
+            z: mercatorPoint.z,
+            latitude: latitude,
+            longitude: longitude,
+            heading: Number.isFinite(Number(normalizedVehicleState.heading))
+                ? normalizeHeadingDegrees(Number(normalizedVehicleState.heading))
+                : Number.NaN,
+            renderAltitudeAmsl: renderAltitudeAmsl,
+            timestampMs: monotonicNowMs()
+        };
+    }
+
     function buildVehicleTrailBatches(origin) {
         const batches = [];
         for (const history of vehicleTrailHistories.values()) {
@@ -4223,7 +4647,30 @@
                 continue;
             }
 
-            const samples = history.samples;
+            const samples = history.samples.slice();
+            const latestTelemetryState = latestVehicleTelemetryStates.get(history.id);
+            const terminalSample = createTrailTerminalSample(latestTelemetryState);
+            if (terminalSample && samples.length > 0) {
+                const lastSample = samples[samples.length - 1];
+                const terminalHorizontalStepMeters = greatCircleDistanceMeters(
+                    lastSample.latitude,
+                    lastSample.longitude,
+                    terminalSample.latitude,
+                    terminalSample.longitude
+                );
+                const terminalVerticalStepMeters = Math.abs(
+                    terminalSample.renderAltitudeAmsl - lastSample.renderAltitudeAmsl
+                );
+                if (terminalHorizontalStepMeters >= 0.18 || terminalVerticalStepMeters >= 0.12) {
+                    samples.push(terminalSample);
+                } else {
+                    samples[samples.length - 1] = terminalSample;
+                }
+            }
+            if (samples.length < 2) {
+                continue;
+            }
+
             const referenceSample = samples[Math.floor(samples.length * 0.5)];
             const referenceLatitude = referenceSample && Number.isFinite(referenceSample.latitude)
                 ? referenceSample.latitude
@@ -5276,7 +5723,7 @@
         );
         refreshVehicleTrailsInLayer();
         updateMissionDebugLayer(geometry.debugLabels);
-        removeMissionDirectionLayer();
+        updateMissionDirectionLayer(geometry.directionArrows);
         pendingMissionData = null;
         requestSceneRepaint();
         return true;
