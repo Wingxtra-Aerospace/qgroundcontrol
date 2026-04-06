@@ -5723,7 +5723,7 @@
         );
         refreshVehicleTrailsInLayer();
         updateMissionDebugLayer(geometry.debugLabels);
-        updateMissionDirectionLayer(geometry.directionArrows);
+        removeMissionDirectionLayer();
         pendingMissionData = null;
         requestSceneRepaint();
         return true;
