@@ -227,7 +227,9 @@ Item {
             altitudeAmsl: altitudeAmsl,
             altitudeRelative: _numberValue(altitudeRelativeFactValue, Number.NaN),
             altitudeAboveTerrain: _numberValue(altitudeAboveTerrainFactValue, Number.NaN),
-            homeAltitudeAmsl: _homeAltitudeAmslForVehicle(vehicle, vehicleMissionController)
+            homeAltitudeAmsl: _homeAltitudeAmslForVehicle(vehicle, vehicleMissionController),
+            fixedWing: _isFixedWingVehicle(vehicle),
+            vtol: !!(vehicle && vehicle.vtol === true)
         };
     }
 
