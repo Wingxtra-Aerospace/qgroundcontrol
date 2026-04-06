@@ -535,9 +535,55 @@ Item {
         return false;
     }
 
+    function _fixedWingLandingPatternData(item, visualIndex) {
+        if (!item || item.mapVisualQML !== "FWLandingPatternMapVisual.qml") {
+            return null;
+        }
+
+        const finalApproachCoordinate = item.finalApproachCoordinate;
+        const slopeStartCoordinate = item.slopeStartCoordinate;
+        const landingCoordinate = item.landingCoordinate;
+        if (!finalApproachCoordinate || finalApproachCoordinate.isValid !== true ||
+                !slopeStartCoordinate || slopeStartCoordinate.isValid !== true ||
+                !landingCoordinate || landingCoordinate.isValid !== true) {
+            return null;
+        }
+
+        const entryAltitudeAmsl = _finiteOrNaN(item.amslEntryAlt);
+        const landingAltitudeAmsl = _finiteOrNaN(item.amslExitAlt);
+        const loiterRadiusMeters = _finiteOrNaN(item.loiterRadius ? item.loiterRadius.rawValue : Number.NaN);
+        if (!isFinite(entryAltitudeAmsl) ||
+                !isFinite(landingAltitudeAmsl) ||
+                !isFinite(loiterRadiusMeters) ||
+                loiterRadiusMeters <= 0) {
+            return null;
+        }
+
+        return {
+            type: "fwLandingPattern",
+            visualIndex: isFinite(Number(visualIndex)) ? Number(visualIndex) : 0,
+            sequenceNumber: isFinite(Number(item.sequenceNumber)) ? Number(item.sequenceNumber) : 0,
+            label: _missionLabel(item, visualIndex),
+            useLoiterToAlt: item.useLoiterToAlt ? item.useLoiterToAlt.rawValue === true : false,
+            loiterClockwise: item.loiterClockwise ? item.loiterClockwise.rawValue === true : false,
+            loiterRadiusMeters: loiterRadiusMeters,
+            glideSlopeDegrees: _finiteOrNaN(item.glideSlope ? item.glideSlope.rawValue : Number.NaN),
+            finalApproachLatitude: _finiteOrNaN(finalApproachCoordinate.latitude),
+            finalApproachLongitude: _finiteOrNaN(finalApproachCoordinate.longitude),
+            finalApproachAltitudeAmsl: entryAltitudeAmsl,
+            slopeStartLatitude: _finiteOrNaN(slopeStartCoordinate.latitude),
+            slopeStartLongitude: _finiteOrNaN(slopeStartCoordinate.longitude),
+            slopeStartAltitudeAmsl: entryAltitudeAmsl,
+            landingLatitude: _finiteOrNaN(landingCoordinate.latitude),
+            landingLongitude: _finiteOrNaN(landingCoordinate.longitude),
+            landingAltitudeAmsl: landingAltitudeAmsl
+        };
+    }
+
     function _missionDataFromVisualItems(visualItems, homeAmsl, homeCoordinate, altitudeBiasMeters, vehicleId, directionArrowsModel, hasUploadedMissionItems, vehicle) {
         const waypoints = [];
         const directionArrows = _directionArrowsFromModel(directionArrowsModel, altitudeBiasMeters);
+        const landingPatterns = [];
         const allowTakeoffHomeFallback =
             _missionHasExplicitCoordinateWaypoint(visualItems) ||
             (hasUploadedMissionItems === true);
@@ -553,7 +599,8 @@ Item {
                 altitudeBiasMeters: isFinite(altitudeBiasMeters) ? altitudeBiasMeters : 0,
                 homeAltitudeAmsl: homeAmsl,
                 waypoints: waypoints,
-                directionArrows: directionArrows
+                directionArrows: directionArrows,
+                landingPatterns: landingPatterns
             };
         }
 
@@ -580,6 +627,11 @@ Item {
                 // Do not include synthetic planned-home vertex in 3D mission route geometry.
                 // This prevents WP1/takeoff from being forced to ground altitude.
                 continue;
+            }
+
+            const fixedWingLandingPattern = _fixedWingLandingPatternData(item, i);
+            if (fixedWingLandingPattern) {
+                landingPatterns.push(fixedWingLandingPattern);
             }
 
             const coordinate = _coordinateForMissionItem(item, homeCoordinate, allowTakeoffHomeFallback);
@@ -620,7 +672,8 @@ Item {
                 groundAltitudeAmsl: altitudeInfo.groundAltitudeAmsl,
                 groundAMSL_m: altitudeInfo.groundAltitudeAmsl,
                 frameType: altitudeInfo.frameType,
-                validTerrain: altitudeInfo.validTerrain
+                validTerrain: altitudeInfo.validTerrain,
+                suppressVerticalLine: !!fixedWingLandingPattern
             });
             lastRouteWaypoint = waypoints[waypoints.length - 1];
         }
@@ -633,7 +686,9 @@ Item {
             const homeLongitude = _finiteOrNaN(homeCoordinate.longitude);
             const homeGroundAmsl = _finiteOrNaN(homeCoordinate.altitude);
             const returnAltitudeAmsl = fixedWingProfile
-                ? homeAmsl
+                ? (isFinite(lastRouteWaypoint.altitudeAmsl)
+                    ? lastRouteWaypoint.altitudeAmsl
+                    : (isFinite(homeAmsl) ? homeAmsl : Number.NaN))
                 : (isFinite(lastRouteWaypoint.altitudeAmsl)
                     ? lastRouteWaypoint.altitudeAmsl
                     : (isFinite(homeAmsl) ? homeAmsl : Number.NaN));
@@ -652,7 +707,8 @@ Item {
                     groundAMSL_m: homeGroundAmsl,
                     frameType: "AMSL",
                     validTerrain: false,
-                    syntheticReturnHome: true
+                    syntheticReturnHome: true,
+                    suppressVerticalLine: fixedWingProfile
                 });
 
                 // 2D always shows direction guidance on the final route segment.
@@ -683,7 +739,8 @@ Item {
             altitudeBiasMeters: isFinite(altitudeBiasMeters) ? altitudeBiasMeters : 0,
             homeAltitudeAmsl: homeAmsl,
             waypoints: waypoints,
-            directionArrows: directionArrows
+            directionArrows: directionArrows,
+            landingPatterns: landingPatterns
         };
     }
 
@@ -698,7 +755,8 @@ Item {
                 altitudeBiasMeters: isFinite(altitudeBiasMeters) ? altitudeBiasMeters : 0,
                 homeAltitudeAmsl: _homeAltitudeAmslForVehicle(vehicle, missionController),
                 waypoints: [],
-                directionArrows: []
+                directionArrows: [],
+                landingPatterns: []
             };
         }
 

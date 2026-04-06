@@ -212,6 +212,8 @@
     const MISSION_DIRECTION_CONE_RADIAL_SEGMENTS = 12;
     const MISSION_RTL_DASH_LENGTH_METERS = 6.0;
     const MISSION_RTL_DASH_GAP_METERS = 4.0;
+    const FIXED_WING_LANDING_HELIX_SEGMENTS_PER_TURN = 40;
+    const FIXED_WING_LANDING_HELIX_MIN_SEGMENTS = 24;
     const VEHICLE_TRAIL_LINE_DIAMETER_METERS = 1.35;
     const VEHICLE_TRAIL_LINE_DIAMETER_MIN_METERS = 0.8;
     const VEHICLE_TRAIL_LINE_DIAMETER_MAX_METERS = 3.2;
@@ -957,6 +959,323 @@
         const centralAngle = 2.0 * Math.asin(Math.min(1.0, Math.sqrt(Math.max(0.0, haversine))));
         const EARTH_RADIUS_METERS = 6371008.8;
         return EARTH_RADIUS_METERS * centralAngle;
+    }
+
+    function degreesToRadians(degrees) {
+        return Number(degrees) * Math.PI / 180.0;
+    }
+
+    function radiansToDegrees(radians) {
+        return Number(radians) * 180.0 / Math.PI;
+    }
+
+    function geoToLocalMeters(originLatitude, originLongitude, latitude, longitude) {
+        const clampedOriginLatitude = clampLatitude(originLatitude);
+        const latScale = EARTH_CIRCUMFERENCE_METERS / 360.0;
+        const lonScale = latScale * Math.max(Math.cos(degreesToRadians(clampedOriginLatitude)), 1e-6);
+        return {
+            x: normalizeDeltaLongitude(longitude - originLongitude) * lonScale,
+            y: (clampLatitude(latitude) - clampedOriginLatitude) * latScale
+        };
+    }
+
+    function localMetersToGeo(originLatitude, originLongitude, xMeters, yMeters) {
+        const clampedOriginLatitude = clampLatitude(originLatitude);
+        const latScale = EARTH_CIRCUMFERENCE_METERS / 360.0;
+        const lonScale = latScale * Math.max(Math.cos(degreesToRadians(clampedOriginLatitude)), 1e-6);
+        return {
+            latitude: clampLatitude(clampedOriginLatitude + (Number(yMeters) / latScale)),
+            longitude: normalizeLongitude(originLongitude + (Number(xMeters) / lonScale))
+        };
+    }
+
+    function normalizeAngleRadians(angleRadians) {
+        let normalized = Number(angleRadians) % (Math.PI * 2.0);
+        if (normalized < 0.0) {
+            normalized += Math.PI * 2.0;
+        }
+        return normalized;
+    }
+
+    function angularDistanceAlongRotation(startAngleRadians, endAngleRadians, clockwise) {
+        const start = normalizeAngleRadians(startAngleRadians);
+        const end = normalizeAngleRadians(endAngleRadians);
+        if (clockwise === true) {
+            return normalizeAngleRadians(start - end);
+        }
+        return normalizeAngleRadians(end - start);
+    }
+
+    function tangentDirectionForRotation(angleRadians, clockwise) {
+        if (clockwise === true) {
+            return {
+                x: Math.sin(angleRadians),
+                y: -Math.cos(angleRadians)
+            };
+        }
+
+        return {
+            x: -Math.sin(angleRadians),
+            y: Math.cos(angleRadians)
+        };
+    }
+
+    function chooseCircleEntryTangent(centerLatitude, centerLongitude, radiusMeters, externalLatitude, externalLongitude, clockwise) {
+        const externalPoint = geoToLocalMeters(centerLatitude, centerLongitude, externalLatitude, externalLongitude);
+        const distanceMeters = Math.hypot(externalPoint.x, externalPoint.y);
+        if (!Number.isFinite(distanceMeters) || distanceMeters <= radiusMeters + 1e-6) {
+            return null;
+        }
+
+        const baseAngle = Math.atan2(externalPoint.y, externalPoint.x);
+        const tangentAngleOffset = Math.acos(clampValue(radiusMeters / distanceMeters, -1.0, 1.0));
+        const candidateAngles = [
+            normalizeAngleRadians(baseAngle + tangentAngleOffset),
+            normalizeAngleRadians(baseAngle - tangentAngleOffset)
+        ];
+
+        let bestCandidate = null;
+        let bestScore = -Number.POSITIVE_INFINITY;
+        for (const candidateAngle of candidateAngles) {
+            const tangentPoint = {
+                x: radiusMeters * Math.cos(candidateAngle),
+                y: radiusMeters * Math.sin(candidateAngle)
+            };
+            const inboundVectorX = tangentPoint.x - externalPoint.x;
+            const inboundVectorY = tangentPoint.y - externalPoint.y;
+            const inboundLength = Math.hypot(inboundVectorX, inboundVectorY);
+            if (!Number.isFinite(inboundLength) || inboundLength < 1e-6) {
+                continue;
+            }
+
+            const inboundDirection = {
+                x: inboundVectorX / inboundLength,
+                y: inboundVectorY / inboundLength
+            };
+            const tangentDirection = tangentDirectionForRotation(candidateAngle, clockwise);
+            const alignmentScore =
+                (inboundDirection.x * tangentDirection.x) +
+                (inboundDirection.y * tangentDirection.y);
+            if (alignmentScore > bestScore) {
+                bestScore = alignmentScore;
+                bestCandidate = {
+                    angleRadians: candidateAngle,
+                    xMeters: tangentPoint.x,
+                    yMeters: tangentPoint.y
+                };
+            }
+        }
+
+        if (!bestCandidate) {
+            return null;
+        }
+
+        const coordinate = localMetersToGeo(
+            centerLatitude,
+            centerLongitude,
+            bestCandidate.xMeters,
+            bestCandidate.yMeters
+        );
+        return {
+            latitude: coordinate.latitude,
+            longitude: coordinate.longitude,
+            angleRadians: bestCandidate.angleRadians
+        };
+    }
+
+    function buildRouteSegmentObject(startLatitude, startLongitude, startAltitudeAmsl, endLatitude, endLongitude, endAltitudeAmsl, homeAltitudeAmsl) {
+        const startMercator = mapboxgl.MercatorCoordinate.fromLngLat(
+            { lng: normalizeLongitude(startLongitude), lat: clampLatitude(startLatitude) },
+            startAltitudeAmsl
+        );
+        const endMercator = mapboxgl.MercatorCoordinate.fromLngLat(
+            { lng: normalizeLongitude(endLongitude), lat: clampLatitude(endLatitude) },
+            endAltitudeAmsl
+        );
+        if (!startMercator || !endMercator) {
+            return null;
+        }
+
+        const startTerrainAmsl = sampleTerrainAltitudeAmsl(startLongitude, startLatitude, true);
+        const endTerrainAmsl = sampleTerrainAltitudeAmsl(endLongitude, endLatitude, true);
+        const fallbackHomeAltitude = Number.isFinite(homeAltitudeAmsl) ? homeAltitudeAmsl : 0.0;
+
+        return {
+            startLatitude: clampLatitude(startLatitude),
+            startLongitude: normalizeLongitude(startLongitude),
+            endLatitude: clampLatitude(endLatitude),
+            endLongitude: normalizeLongitude(endLongitude),
+            startX: startMercator.x,
+            startY: startMercator.y,
+            startZ: startMercator.z,
+            endX: endMercator.x,
+            endY: endMercator.y,
+            endZ: endMercator.z,
+            startAltitudeAmsl: startAltitudeAmsl,
+            endAltitudeAmsl: endAltitudeAmsl,
+            startGroundAmsl: Number.isFinite(startTerrainAmsl) ? startTerrainAmsl : fallbackHomeAltitude,
+            endGroundAmsl: Number.isFinite(endTerrainAmsl) ? endTerrainAmsl : fallbackHomeAltitude
+        };
+    }
+
+    function appendGeoPolylineAsRouteSegments(routeSegments, samples, homeAltitudeAmsl) {
+        if (!Array.isArray(routeSegments) || !Array.isArray(samples) || samples.length < 2) {
+            return;
+        }
+
+        for (let sampleIndex = 1; sampleIndex < samples.length; sampleIndex++) {
+            const startSample = samples[sampleIndex - 1];
+            const endSample = samples[sampleIndex];
+            if (!startSample || !endSample) {
+                continue;
+            }
+
+            const segment = buildRouteSegmentObject(
+                startSample.latitude,
+                startSample.longitude,
+                startSample.altitudeAmsl,
+                endSample.latitude,
+                endSample.longitude,
+                endSample.altitudeAmsl,
+                homeAltitudeAmsl
+            );
+            if (segment) {
+                routeSegments.push(segment);
+            }
+        }
+    }
+
+    function buildFixedWingLandingRouteSamples(startPointMeta, landingPattern) {
+        if (!startPointMeta || !landingPattern) {
+            return null;
+        }
+
+        const startAltitudeAmsl = Number.isFinite(startPointMeta.renderAltitudeAmsl)
+            ? Number(startPointMeta.renderAltitudeAmsl)
+            : Number(landingPattern.finalApproachAltitudeAmsl);
+        const centerLatitude = Number(landingPattern.finalApproachLatitude);
+        const centerLongitude = Number(landingPattern.finalApproachLongitude);
+        const radiusMeters = Number(landingPattern.loiterRadiusMeters);
+        if (!Number.isFinite(startAltitudeAmsl) ||
+                !Number.isFinite(centerLatitude) ||
+                !Number.isFinite(centerLongitude) ||
+                !Number.isFinite(radiusMeters) ||
+                radiusMeters <= 0.0) {
+            return null;
+        }
+
+        const samples = [{
+            latitude: Number(startPointMeta.latitude),
+            longitude: Number(startPointMeta.longitude),
+            altitudeAmsl: startAltitudeAmsl
+        }];
+
+        if (landingPattern.useLoiterToAlt !== true) {
+            samples.push({
+                latitude: Number(landingPattern.finalApproachLatitude),
+                longitude: Number(landingPattern.finalApproachLongitude),
+                altitudeAmsl: Number(landingPattern.finalApproachAltitudeAmsl)
+            });
+            samples.push({
+                latitude: Number(landingPattern.landingLatitude),
+                longitude: Number(landingPattern.landingLongitude),
+                altitudeAmsl: Number(landingPattern.landingAltitudeAmsl)
+            });
+            return samples;
+        }
+
+        const entryTangent = chooseCircleEntryTangent(
+            centerLatitude,
+            centerLongitude,
+            radiusMeters,
+            Number(startPointMeta.latitude),
+            Number(startPointMeta.longitude),
+            landingPattern.loiterClockwise === true
+        );
+        if (!entryTangent) {
+            return null;
+        }
+
+        const entrySeparationMeters = greatCircleDistanceMeters(
+            startPointMeta.latitude,
+            startPointMeta.longitude,
+            entryTangent.latitude,
+            entryTangent.longitude
+        );
+        if (!Number.isFinite(entrySeparationMeters)) {
+            return null;
+        }
+
+        if (entrySeparationMeters > 0.75) {
+            samples.push({
+                latitude: entryTangent.latitude,
+                longitude: entryTangent.longitude,
+                altitudeAmsl: startAltitudeAmsl
+            });
+        }
+
+        const exitLocalMeters = geoToLocalMeters(
+            centerLatitude,
+            centerLongitude,
+            landingPattern.slopeStartLatitude,
+            landingPattern.slopeStartLongitude
+        );
+        const exitAngleRadians = Math.atan2(exitLocalMeters.y, exitLocalMeters.x);
+        const baseAngleSpan = angularDistanceAlongRotation(
+            entryTangent.angleRadians,
+            exitAngleRadians,
+            landingPattern.loiterClockwise === true
+        );
+        const exitAltitudeAmsl = Number.isFinite(Number(landingPattern.slopeStartAltitudeAmsl))
+            ? Number(landingPattern.slopeStartAltitudeAmsl)
+            : Number(landingPattern.finalApproachAltitudeAmsl);
+        const altitudeLossMeters = Math.max(0.0, startAltitudeAmsl - exitAltitudeAmsl);
+        const glideSlopeRadians = degreesToRadians(
+            Number.isFinite(Number(landingPattern.glideSlopeDegrees))
+                ? Number(landingPattern.glideSlopeDegrees)
+                : 0.0
+        );
+        const descentPerTurnMeters = (Math.PI * 2.0 * radiusMeters) * Math.tan(Math.max(glideSlopeRadians, 0.0));
+        const baseTurns = baseAngleSpan / (Math.PI * 2.0);
+        const requiredTurns = descentPerTurnMeters > 1e-3
+            ? (altitudeLossMeters / descentPerTurnMeters)
+            : 0.0;
+        const extraTurns = requiredTurns > baseTurns
+            ? Math.min(6, Math.ceil(requiredTurns - baseTurns - 1e-6))
+            : 0;
+        const totalAngleSpan = (landingPattern.loiterClockwise === true ? -1.0 : 1.0) *
+            (baseAngleSpan + (extraTurns * Math.PI * 2.0));
+        const helixSegmentCount = Math.min(
+            240,
+            Math.max(
+                FIXED_WING_LANDING_HELIX_MIN_SEGMENTS,
+                Math.ceil((Math.abs(totalAngleSpan) / (Math.PI * 2.0)) * FIXED_WING_LANDING_HELIX_SEGMENTS_PER_TURN)
+            )
+        );
+
+        for (let segmentIndex = 1; segmentIndex <= helixSegmentCount; segmentIndex++) {
+            const progress = segmentIndex / helixSegmentCount;
+            const angleRadians = entryTangent.angleRadians + (totalAngleSpan * progress);
+            const coordinate = localMetersToGeo(
+                centerLatitude,
+                centerLongitude,
+                radiusMeters * Math.cos(angleRadians),
+                radiusMeters * Math.sin(angleRadians)
+            );
+            samples.push({
+                latitude: coordinate.latitude,
+                longitude: coordinate.longitude,
+                altitudeAmsl: startAltitudeAmsl + ((exitAltitudeAmsl - startAltitudeAmsl) * progress)
+            });
+        }
+
+        samples.push({
+            latitude: Number(landingPattern.landingLatitude),
+            longitude: Number(landingPattern.landingLongitude),
+            altitudeAmsl: Number(landingPattern.landingAltitudeAmsl)
+        });
+
+        return samples;
     }
 
     function findBestRouteSegmentForArrow(routeSegments, arrowSegment) {
@@ -2211,11 +2530,63 @@
             frameType: frameType,
             validTerrain: rawWaypoint.validTerrain === true,
             syntheticReturnHome: rawWaypoint.syntheticReturnHome === true,
+            suppressVerticalLine: rawWaypoint.suppressVerticalLine === true,
             latitude: clampLatitude(latitude),
             longitude: normalizeLongitude(longitude),
             inputAltitudeMeters: Number.isFinite(inputAltitudeMeters) ? inputAltitudeMeters : Number.NaN,
             altitudeAmsl: altitudeAmsl,
             groundAltitudeAmsl: groundAltitudeAmsl
+        };
+    }
+
+    function normalizeFixedWingLandingPattern(rawPattern) {
+        if (!rawPattern || String(rawPattern.type) !== "fwLandingPattern") {
+            return null;
+        }
+
+        const finalApproachLatitude = Number(rawPattern.finalApproachLatitude);
+        const finalApproachLongitude = Number(rawPattern.finalApproachLongitude);
+        const slopeStartLatitude = Number(rawPattern.slopeStartLatitude);
+        const slopeStartLongitude = Number(rawPattern.slopeStartLongitude);
+        const landingLatitude = Number(rawPattern.landingLatitude);
+        const landingLongitude = Number(rawPattern.landingLongitude);
+        const finalApproachAltitudeAmsl = Number(rawPattern.finalApproachAltitudeAmsl);
+        const slopeStartAltitudeAmsl = Number(rawPattern.slopeStartAltitudeAmsl);
+        const landingAltitudeAmsl = Number(rawPattern.landingAltitudeAmsl);
+        const loiterRadiusMeters = Number(rawPattern.loiterRadiusMeters);
+        const glideSlopeDegrees = Number(rawPattern.glideSlopeDegrees);
+        if (!Number.isFinite(finalApproachLatitude) ||
+                !Number.isFinite(finalApproachLongitude) ||
+                !Number.isFinite(slopeStartLatitude) ||
+                !Number.isFinite(slopeStartLongitude) ||
+                !Number.isFinite(landingLatitude) ||
+                !Number.isFinite(landingLongitude) ||
+                !Number.isFinite(finalApproachAltitudeAmsl) ||
+                !Number.isFinite(slopeStartAltitudeAmsl) ||
+                !Number.isFinite(landingAltitudeAmsl) ||
+                !Number.isFinite(loiterRadiusMeters) ||
+                loiterRadiusMeters <= 0) {
+            return null;
+        }
+
+        return {
+            type: "fwLandingPattern",
+            visualIndex: Number.isFinite(Number(rawPattern.visualIndex)) ? Number(rawPattern.visualIndex) : -1,
+            sequenceNumber: Number.isFinite(Number(rawPattern.sequenceNumber)) ? Number(rawPattern.sequenceNumber) : -1,
+            label: rawPattern.label !== undefined && rawPattern.label !== null ? String(rawPattern.label) : "",
+            useLoiterToAlt: rawPattern.useLoiterToAlt === true,
+            loiterClockwise: rawPattern.loiterClockwise === true,
+            loiterRadiusMeters: loiterRadiusMeters,
+            glideSlopeDegrees: Number.isFinite(glideSlopeDegrees) ? glideSlopeDegrees : Number.NaN,
+            finalApproachLatitude: clampLatitude(finalApproachLatitude),
+            finalApproachLongitude: normalizeLongitude(finalApproachLongitude),
+            finalApproachAltitudeAmsl: finalApproachAltitudeAmsl,
+            slopeStartLatitude: clampLatitude(slopeStartLatitude),
+            slopeStartLongitude: normalizeLongitude(slopeStartLongitude),
+            slopeStartAltitudeAmsl: slopeStartAltitudeAmsl,
+            landingLatitude: clampLatitude(landingLatitude),
+            landingLongitude: normalizeLongitude(landingLongitude),
+            landingAltitudeAmsl: landingAltitudeAmsl
         };
     }
 
@@ -2256,12 +2627,15 @@
                     : "mission",
                 altitudeBiasMeters: 0.0,
                 homeAltitudeAmsl: Number.NaN,
-                waypoints: []
+                waypoints: [],
+                directionArrows: [],
+                landingPatterns: []
             };
         }
 
         const waypoints = [];
         const directionArrows = [];
+        const landingPatterns = [];
         for (const rawWaypoint of missionData.waypoints) {
             const normalizedWaypoint = normalizeMissionWaypoint(rawWaypoint);
             if (normalizedWaypoint) {
@@ -2276,6 +2650,14 @@
                 }
             }
         }
+        if (Array.isArray(missionData.landingPatterns)) {
+            for (const rawPattern of missionData.landingPatterns) {
+                const normalizedPattern = normalizeFixedWingLandingPattern(rawPattern);
+                if (normalizedPattern) {
+                    landingPatterns.push(normalizedPattern);
+                }
+            }
+        }
 
         return {
             vehicleId: missionData.vehicleId !== undefined && missionData.vehicleId !== null
@@ -2284,7 +2666,8 @@
             altitudeBiasMeters: Number.isFinite(Number(missionData.altitudeBiasMeters)) ? Number(missionData.altitudeBiasMeters) : 0.0,
             homeAltitudeAmsl: Number.isFinite(Number(missionData.homeAltitudeAmsl)) ? Number(missionData.homeAltitudeAmsl) : Number.NaN,
             waypoints: waypoints,
-            directionArrows: directionArrows
+            directionArrows: directionArrows,
+            landingPatterns: landingPatterns
         };
     }
 
@@ -5088,6 +5471,18 @@
             const homeAltitudeAmsl = Number.isFinite(Number(missionData.homeAltitudeAmsl))
                 ? Number(missionData.homeAltitudeAmsl)
                 : 0.0;
+            const landingPatternsByVisualIndex = new Map();
+            if (Array.isArray(missionData.landingPatterns)) {
+                for (const landingPattern of missionData.landingPatterns) {
+                    if (!landingPattern || landingPattern.type !== "fwLandingPattern") {
+                        continue;
+                    }
+                    if (!Number.isFinite(Number(landingPattern.visualIndex))) {
+                        continue;
+                    }
+                    landingPatternsByVisualIndex.set(Number(landingPattern.visualIndex), landingPattern);
+                }
+            }
             const routePointsWorld = [];
             const routePointsMeta = [];
             const verticalSegments = [];
@@ -5120,6 +5515,7 @@
                     z: mercatorPoint.z
                 });
                 routePointsMeta.push({
+                    visualIndex: Number.isFinite(Number(waypoint.visualIndex)) ? Number(waypoint.visualIndex) : -1,
                     latitude: waypoint.latitude,
                     longitude: waypoint.longitude,
                     x: mercatorPoint.x,
@@ -5127,31 +5523,34 @@
                     z: mercatorPoint.z,
                     renderAltitudeAmsl: renderAltitudeAmsl,
                     groundRenderAltitudeAmsl: groundRenderAltitudeAmsl,
-                    syntheticReturnHome: isSyntheticReturnHome
+                    syntheticReturnHome: isSyntheticReturnHome,
+                    suppressVerticalLine: waypoint.suppressVerticalLine === true
                 });
 
-                if (groundResolution.validTerrain) {
-                    const targetSegments = isSyntheticReturnHome ? verticalDashedSegments : verticalSegments;
-                    targetSegments.push({
-                        sx: groundPoint.x,
-                        sy: groundPoint.y,
-                        sz: groundPoint.z,
-                        ex: mercatorPoint.x,
-                        ey: mercatorPoint.y,
-                        ez: mercatorPoint.z,
-                        latitude: waypoint.latitude
-                    });
-                } else {
-                    const targetSegments = isSyntheticReturnHome ? verticalDashedFallbackSegments : verticalFallbackSegments;
-                    targetSegments.push({
-                        sx: groundPoint.x,
-                        sy: groundPoint.y,
-                        sz: groundPoint.z,
-                        ex: mercatorPoint.x,
-                        ey: mercatorPoint.y,
-                        ez: mercatorPoint.z,
-                        latitude: waypoint.latitude
-                    });
+                if (waypoint.suppressVerticalLine !== true) {
+                    if (groundResolution.validTerrain) {
+                        const targetSegments = isSyntheticReturnHome ? verticalDashedSegments : verticalSegments;
+                        targetSegments.push({
+                            sx: groundPoint.x,
+                            sy: groundPoint.y,
+                            sz: groundPoint.z,
+                            ex: mercatorPoint.x,
+                            ey: mercatorPoint.y,
+                            ez: mercatorPoint.z,
+                            latitude: waypoint.latitude
+                        });
+                    } else {
+                        const targetSegments = isSyntheticReturnHome ? verticalDashedFallbackSegments : verticalFallbackSegments;
+                        targetSegments.push({
+                            sx: groundPoint.x,
+                            sy: groundPoint.y,
+                            sz: groundPoint.z,
+                            ex: mercatorPoint.x,
+                            ey: mercatorPoint.y,
+                            ez: mercatorPoint.z,
+                            latitude: waypoint.latitude
+                        });
+                    }
                 }
 
                 if (!isSyntheticReturnHome) {
@@ -5174,6 +5573,15 @@
                     if (!startPoint || !endPoint) {
                         continue;
                     }
+                    const landingPattern = landingPatternsByVisualIndex.get(Number(endPoint.visualIndex));
+                    if (landingPattern) {
+                        const landingSamples = buildFixedWingLandingRouteSamples(startPoint, landingPattern);
+                        if (Array.isArray(landingSamples) && landingSamples.length >= 2) {
+                            appendGeoPolylineAsRouteSegments(routeSegments, landingSamples, homeAltitudeAmsl);
+                            continue;
+                        }
+                    }
+
                     routeSegments.push({
                         startLatitude: startPoint.latitude,
                         startLongitude: startPoint.longitude,
@@ -5188,7 +5596,8 @@
                         startAltitudeAmsl: startPoint.renderAltitudeAmsl,
                         endAltitudeAmsl: endPoint.renderAltitudeAmsl,
                         startGroundAmsl: startPoint.groundRenderAltitudeAmsl,
-                        endGroundAmsl: endPoint.groundRenderAltitudeAmsl
+                        endGroundAmsl: endPoint.groundRenderAltitudeAmsl,
+                        syntheticReturnHome: endPoint.syntheticReturnHome === true
                     });
                 }
             }
@@ -5332,18 +5741,25 @@
                 waypointVertices.push(point.x, point.y, point.z);
             }
 
-            for (let routeIndex = 1; routeIndex < routePointsLocal.length; routeIndex++) {
-                const startPoint = routePointsLocal[routeIndex - 1];
-                const endPoint = routePointsLocal[routeIndex];
-                const startMeta = routePointsMeta[routeIndex - 1];
-                const endMeta = routePointsMeta[routeIndex];
-                if (!startPoint || !endPoint || !startMeta || !endMeta) {
+            for (const routeSegment of routeSegments) {
+                if (!routeSegment) {
                     continue;
                 }
 
-                const isRtlReturnSegment = endMeta.syntheticReturnHome === true;
+                const startPoint = {
+                    x: routeSegment.startX - origin.x,
+                    y: routeSegment.startY - origin.y,
+                    z: routeSegment.startZ - origin.z
+                };
+                const endPoint = {
+                    x: routeSegment.endX - origin.x,
+                    y: routeSegment.endY - origin.y,
+                    z: routeSegment.endZ - origin.z
+                };
+
+                const isRtlReturnSegment = routeSegment.syntheticReturnHome === true;
                 if (isRtlReturnSegment) {
-                    const latitudeForScale = 0.5 * (Number(startMeta.latitude) + Number(endMeta.latitude));
+                    const latitudeForScale = 0.5 * (Number(routeSegment.startLatitude) + Number(routeSegment.endLatitude));
                     const dashLengthWorld = Math.max(
                         metersToMercatorUnits(MISSION_RTL_DASH_LENGTH_METERS, latitudeForScale),
                         lineHalfWidthWorld * 1.2
