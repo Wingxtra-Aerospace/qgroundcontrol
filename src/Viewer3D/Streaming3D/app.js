@@ -4303,56 +4303,74 @@
         }
     }
 
-    function smoothFixedWingTakeoffTrailSamples(samples) {
-        if (!Array.isArray(samples) || samples.length < 3) {
+    function smoothFixedWingTakeoffTrailSamples(history, samples) {
+        if (!history || !Array.isArray(samples) || samples.length < 3) {
             return samples;
         }
 
-        const startSample = samples[0];
+        if (!history.takeoffSmoothingAnchorSample && samples[0]) {
+            history.takeoffSmoothingAnchorSample = Object.assign({}, samples[0]);
+        }
+
+        const startSample = history.takeoffSmoothingAnchorSample;
         if (!startSample) {
             return samples;
         }
 
-        let referenceSample = null;
-        for (let i = 1; i < samples.length; i++) {
-            const candidate = samples[i];
-            if (!candidate) {
-                continue;
+        if (!history.takeoffSmoothingAxis) {
+            let referenceSample = null;
+            for (let i = 0; i < samples.length; i++) {
+                const candidate = samples[i];
+                if (!candidate) {
+                    continue;
+                }
+                const horizontalDistanceMeters = greatCircleDistanceMeters(
+                    startSample.latitude,
+                    startSample.longitude,
+                    candidate.latitude,
+                    candidate.longitude
+                );
+                if (Number.isFinite(horizontalDistanceMeters) && horizontalDistanceMeters >= 35.0) {
+                    referenceSample = candidate;
+                    break;
+                }
             }
-            const horizontalDistanceMeters = greatCircleDistanceMeters(
+            if (!referenceSample) {
+                return samples;
+            }
+
+            const startLocal = geoToLocalMeters(
                 startSample.latitude,
                 startSample.longitude,
-                candidate.latitude,
-                candidate.longitude
+                startSample.latitude,
+                startSample.longitude
             );
-            if (Number.isFinite(horizontalDistanceMeters) && horizontalDistanceMeters >= 35.0) {
-                referenceSample = candidate;
-                break;
+            const referenceLocal = geoToLocalMeters(
+                startSample.latitude,
+                startSample.longitude,
+                referenceSample.latitude,
+                referenceSample.longitude
+            );
+            const axisLengthMeters = Math.hypot(referenceLocal.x - startLocal.x, referenceLocal.y - startLocal.y);
+            if (!Number.isFinite(axisLengthMeters) || axisLengthMeters < 1e-6) {
+                return samples;
             }
+
+            history.takeoffSmoothingAxis = {
+                x: (referenceLocal.x - startLocal.x) / axisLengthMeters,
+                y: (referenceLocal.y - startLocal.y) / axisLengthMeters
+            };
         }
-        if (!referenceSample) {
+
+        const axis = history.takeoffSmoothingAxis;
+        if (!axis ||
+                !Number.isFinite(axis.x) ||
+                !Number.isFinite(axis.y)) {
             return samples;
         }
 
-        const startLocal = geoToLocalMeters(
-            startSample.latitude,
-            startSample.longitude,
-            startSample.latitude,
-            startSample.longitude
-        );
-        const referenceLocal = geoToLocalMeters(
-            startSample.latitude,
-            startSample.longitude,
-            referenceSample.latitude,
-            referenceSample.longitude
-        );
-        const axisLengthMeters = Math.hypot(referenceLocal.x - startLocal.x, referenceLocal.y - startLocal.y);
-        if (!Number.isFinite(axisLengthMeters) || axisLengthMeters < 1e-6) {
-            return samples;
-        }
-
-        const axisUnitX = (referenceLocal.x - startLocal.x) / axisLengthMeters;
-        const axisUnitY = (referenceLocal.y - startLocal.y) / axisLengthMeters;
+        const axisUnitX = axis.x;
+        const axisUnitY = axis.y;
         const normalUnitX = -axisUnitY;
         const normalUnitY = axisUnitX;
         const smoothedSamples = samples.slice();
@@ -4441,6 +4459,8 @@
                 id: vehicleId,
                 color: vehicleTrailColorForId(vehicleId),
                 fixedWing: normalizedVehicleState.fixedWing === true,
+                takeoffSmoothingAnchorSample: null,
+                takeoffSmoothingAxis: null,
                 samples: []
             });
         }
@@ -5132,7 +5152,7 @@
                 }
             }
             const renderSamples = history.fixedWing === true
-                ? smoothFixedWingTakeoffTrailSamples(samples)
+                ? smoothFixedWingTakeoffTrailSamples(history, samples)
                 : samples;
             if (renderSamples.length < 2) {
                 continue;
