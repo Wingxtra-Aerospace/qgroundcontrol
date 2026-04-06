@@ -417,6 +417,10 @@ Item {
         return null;
     }
 
+    function _isFixedWingVehicle(vehicle) {
+        return !!(vehicle && vehicle.fixedWing === true && vehicle.vtol !== true);
+    }
+
     function _missionHasExplicitCoordinateWaypoint(visualItems) {
         if (!visualItems || !isFinite(Number(visualItems.count))) {
             return false;
@@ -531,13 +535,14 @@ Item {
         return false;
     }
 
-    function _missionDataFromVisualItems(visualItems, homeAmsl, homeCoordinate, altitudeBiasMeters, vehicleId, directionArrowsModel, hasUploadedMissionItems) {
+    function _missionDataFromVisualItems(visualItems, homeAmsl, homeCoordinate, altitudeBiasMeters, vehicleId, directionArrowsModel, hasUploadedMissionItems, vehicle) {
         const waypoints = [];
         const directionArrows = _directionArrowsFromModel(directionArrowsModel, altitudeBiasMeters);
         const allowTakeoffHomeFallback =
             _missionHasExplicitCoordinateWaypoint(visualItems) ||
             (hasUploadedMissionItems === true);
         const rtlCommand = 20; // MAV_CMD_NAV_RETURN_TO_LAUNCH
+        const fixedWingProfile = _isFixedWingVehicle(vehicle);
         let foundRTL = false;
         let linkEndToHome = false;
         let lastRouteWaypoint = null;
@@ -593,6 +598,16 @@ Item {
                 continue;
             }
 
+            let routeAltitudeAmsl = altitudeInfo.altitudeAmsl;
+            if (fixedWingProfile &&
+                    item.isTakeoffItem === true &&
+                    item.specifiesCoordinate !== true &&
+                    homeCoordinate &&
+                    homeCoordinate.isValid === true &&
+                    isFinite(homeAmsl)) {
+                routeAltitudeAmsl = homeAmsl;
+            }
+
             waypoints.push({
                 visualIndex: i,
                 sequenceNumber: isFinite(Number(item.sequenceNumber)) ? Number(item.sequenceNumber) : i,
@@ -600,8 +615,8 @@ Item {
                 latitude: latitude,
                 longitude: longitude,
                 altitudeInputMeters: altitudeInfo.inputAltitude,
-                altitudeAmsl: altitudeInfo.altitudeAmsl,
-                altitudeAMSL_m: altitudeInfo.altitudeAmsl,
+                altitudeAmsl: routeAltitudeAmsl,
+                altitudeAMSL_m: routeAltitudeAmsl,
                 groundAltitudeAmsl: altitudeInfo.groundAltitudeAmsl,
                 groundAMSL_m: altitudeInfo.groundAltitudeAmsl,
                 frameType: altitudeInfo.frameType,
@@ -617,9 +632,11 @@ Item {
             const homeLatitude = _finiteOrNaN(homeCoordinate.latitude);
             const homeLongitude = _finiteOrNaN(homeCoordinate.longitude);
             const homeGroundAmsl = _finiteOrNaN(homeCoordinate.altitude);
-            const returnAltitudeAmsl = isFinite(lastRouteWaypoint.altitudeAmsl)
-                ? lastRouteWaypoint.altitudeAmsl
-                : (isFinite(homeAmsl) ? homeAmsl : Number.NaN);
+            const returnAltitudeAmsl = fixedWingProfile
+                ? homeAmsl
+                : (isFinite(lastRouteWaypoint.altitudeAmsl)
+                    ? lastRouteWaypoint.altitudeAmsl
+                    : (isFinite(homeAmsl) ? homeAmsl : Number.NaN));
 
             if (isFinite(homeLatitude) && isFinite(homeLongitude) && isFinite(returnAltitudeAmsl)) {
                 waypoints.push({
@@ -696,7 +713,8 @@ Item {
             altitudeBiasMeters,
             vehicleId,
             controllerToUse ? controllerToUse.directionArrows : null,
-            hasUploadedMissionItems
+            hasUploadedMissionItems,
+            vehicle
         );
     }
 
