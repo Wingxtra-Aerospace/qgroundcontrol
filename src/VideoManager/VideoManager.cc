@@ -562,6 +562,11 @@ bool VideoManager::_updateSettings(VideoReceiver *receiver)
     settingsChanged |= _updateUVC(receiver);
     settingsChanged |= _updateAutoStream(receiver);
 
+    if (autoStreamConfigured()) {
+        qCDebug(VideoManagerLog) << "Auto-configured stream is active; skipping manual video source override";
+        return settingsChanged;
+    }
+
     const QString source = _videoSettings->videoSource()->rawValue().toString();
     if (source == VideoSettings::videoSourceUDPH264) {
         settingsChanged |= _updateVideoUri(receiver, QStringLiteral("udp://%1").arg(_videoSettings->udpUrl()->rawValue().toString()));
