@@ -532,6 +532,26 @@ Item {
 
             QGCButton {
                 Layout.fillWidth:   true
+                visible:            isViewer3DOpen &&
+                                    mapControl3D &&
+                                    ((typeof mapControl3D.toggleBuildings === "function") || (typeof mapControl3D.setBuildingsEnabled === "function"))
+                text:               (mapControl3D && mapControl3D.buildingsEnabled === true)
+                                    ? qsTr("3D Buildings On")
+                                    : qsTr("3D Buildings Off")
+                onClicked: {
+                    if (mapControl3D) {
+                        if (typeof mapControl3D.toggleBuildings === "function") {
+                            mapControl3D.toggleBuildings()
+                        } else if (typeof mapControl3D.setBuildingsEnabled === "function") {
+                            mapControl3D.setBuildingsEnabled(!(mapControl3D.buildingsEnabled === true))
+                        }
+                    }
+                    dismissViewControlsPopup()
+                }
+            }
+
+            QGCButton {
+                Layout.fillWidth:   true
                 text:               _showCameraControls ? qsTr("Camera Controls On") : qsTr("Camera Controls Off")
                 onClicked: {
                     _showCameraControls = !_showCameraControls

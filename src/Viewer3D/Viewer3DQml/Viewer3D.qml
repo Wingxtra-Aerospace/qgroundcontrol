@@ -30,6 +30,7 @@ Item {
     property string viewPanMode: followVehicleEnabled ? "follow" : _manualPanMode
     property bool declutterEnabled: false
     property bool vehicleTelemetryOverlayEnabled: false
+    property bool buildingsEnabled: true
     property var _activeVehicle: QGroundControl.multiVehicleManager.activeVehicle
     property bool canCenterVehicle: !!(_activeVehicle && _activeVehicle.coordinate && _activeVehicle.coordinate.isValid)
 
@@ -153,6 +154,20 @@ Item {
         return false
     }
 
+    function _pushBuildingsEnabledToStreaming3D() {
+        if (_streaming3DEnabled !== true) {
+            return false
+        }
+
+        if (streaming3DLoader.status === Loader.Ready &&
+                streaming3DLoader.item &&
+                typeof streaming3DLoader.item.setBuildingsEnabled === "function") {
+            return streaming3DLoader.item.setBuildingsEnabled(buildingsEnabled)
+        }
+
+        return false
+    }
+
     function setFollowingMode() {
         _manualPanMode = "auto"
         if (_flyViewSettings && _flyViewSettings.keepMapCenteredOnVehicle) {
@@ -223,6 +238,16 @@ Item {
     function setVehicleTelemetryOverlayEnabled(enabled) {
         vehicleTelemetryOverlayEnabled = (enabled === true)
         _pushVehicleTelemetryOverlayToStreaming3D()
+    }
+
+    function toggleBuildings() {
+        buildingsEnabled = !buildingsEnabled
+        _pushBuildingsEnabledToStreaming3D()
+    }
+
+    function setBuildingsEnabled(enabled) {
+        buildingsEnabled = (enabled === true)
+        _pushBuildingsEnabledToStreaming3D()
     }
 
     function centerOnActiveVehicle() {
@@ -459,6 +484,10 @@ Item {
         _pushVehicleTelemetryOverlayToStreaming3D()
     }
 
+    onBuildingsEnabledChanged: {
+        _pushBuildingsEnabledToStreaming3D()
+    }
+
     Component.onCompleted: {
         // Match 2D behavior: default to manual overview mode on startup.
         showOverview()
@@ -485,6 +514,7 @@ Item {
                 _pushAutoPanStateToStreaming3D()
                 _pushDeclutterStateToStreaming3D()
                 _pushVehicleTelemetryOverlayToStreaming3D()
+                _pushBuildingsEnabledToStreaming3D()
                 if (isOpen && _streamingNeedsMapSyncOnOpen && _sync2DMapToStreaming3D()) {
                     _streamingNeedsMapSyncOnOpen = false
                 }

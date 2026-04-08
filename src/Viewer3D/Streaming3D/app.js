@@ -63,6 +63,7 @@
     let interactionTrackingSuppressUntilMs = 0;
     let declutterEnabled = false;
     let vehicleTelemetryOverlayEnabled = false;
+    let buildingsEnabled = true;
     let defaultMapViewState = {
         latitude: 0.0,
         longitude: 0.0,
@@ -3876,8 +3877,8 @@
             }
         }
 
-        buildingLayersVisible = true;
-        requestSceneRepaint();
+        buildingLayersVisible = null;
+        applyBuildingVisibility(true);
     }
 
     function setLayerVisibilityIfPresent(layerId, visible) {
@@ -3902,13 +3903,14 @@
             return false;
         }
 
-        if (buildingLayersVisible === true && force !== true) {
+        const desiredVisibility = (buildingsEnabled === true);
+        if (buildingLayersVisible === desiredVisibility && force !== true) {
             return false;
         }
 
-        buildingLayersVisible = true;
-        setLayerVisibilityIfPresent(BUILDING_BASE_OUTLINE_LAYER_ID, true);
-        setLayerVisibilityIfPresent("qgc-3d-buildings", true);
+        buildingLayersVisible = desiredVisibility;
+        setLayerVisibilityIfPresent(BUILDING_BASE_OUTLINE_LAYER_ID, desiredVisibility);
+        setLayerVisibilityIfPresent("qgc-3d-buildings", desiredVisibility);
         requestSceneRepaint();
         return true;
     }
@@ -4720,6 +4722,12 @@
         if (map) {
             requestSceneRepaint();
         }
+        return true;
+    }
+
+    function setBuildingsEnabled(enabled) {
+        buildingsEnabled = (enabled === true);
+        applyBuildingVisibility(true);
         return true;
     }
 
@@ -6471,6 +6479,10 @@
 
     window.__qgcSetVehicleTelemetryOverlayEnabled = function (enabled) {
         return setVehicleTelemetryOverlayEnabled(enabled);
+    };
+
+    window.__qgcSetBuildingsEnabled = function (enabled) {
+        return setBuildingsEnabled(enabled);
     };
 
     window.__qgcClearVehicleState = function () {

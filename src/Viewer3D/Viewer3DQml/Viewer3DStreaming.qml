@@ -34,6 +34,7 @@ Item {
     property bool autoPanEnabled: false
     property bool declutterEnabled: false
     property bool vehicleTelemetryOverlayEnabled: false
+    property bool buildingsEnabled: true
     property var _vehicleIconColorPalette: [
         "#F96442", // warm red-orange
         "#3CC1FE", // sky blue
@@ -977,11 +978,25 @@ Item {
         webView.runJavaScript(script);
     }
 
+    function _pushBuildingsStateToPage() {
+        if (!webView || webView.loading) {
+            return;
+        }
+
+        const enabledState = buildingsEnabled === true;
+        const script =
+            "if (typeof window.__qgcSetBuildingsEnabled === 'function') {" +
+            "window.__qgcSetBuildingsEnabled(" + (enabledState ? "true" : "false") + ");" +
+            "}";
+        webView.runJavaScript(script);
+    }
+
     function _pushViewControlStateToPage() {
         _pushFollowStateToPage();
         _pushAutoPanStateToPage();
         _pushDeclutterStateToPage();
         _pushVehicleTelemetryOverlayStateToPage();
+        _pushBuildingsStateToPage();
     }
 
     function _scheduleMissionSync() {
@@ -1115,6 +1130,11 @@ Item {
         return true;
     }
 
+    function setBuildingsEnabled(enabled) {
+        buildingsEnabled = (enabled === true);
+        return true;
+    }
+
     function centerOnActiveVehicle() {
         _centerMapOnActiveVehicle();
         return true;
@@ -1240,6 +1260,10 @@ Item {
 
     onVehicleTelemetryOverlayEnabledChanged: {
         _pushVehicleTelemetryOverlayStateToPage();
+    }
+
+    onBuildingsEnabledChanged: {
+        _pushBuildingsStateToPage();
     }
 
     Timer {
