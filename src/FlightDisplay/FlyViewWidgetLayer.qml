@@ -58,6 +58,7 @@ Item {
     property bool   _pendingPreflightPopupOpen: false
     property bool   _showCameraControls:    true
     property bool   _syncingSharedViewControlState: false
+    property bool   _restoringPersistedViewControls: false
     property string _sharedViewPanMode:     "free"
     property bool   _sharedDeclutterEnabled:false
     property bool   _sharedTelemetryOverlayEnabled: false
@@ -212,6 +213,15 @@ Item {
         _setSharedTelemetryOverlayEnabled(!_sharedTelemetryOverlayEnabled)
     }
 
+    function _restorePersistedViewControls() {
+        _restoringPersistedViewControls = true
+        _sharedViewPanMode = QGroundControl.loadGlobalSetting("FlyView/ViewControls/PanMode", "free")
+        _sharedDeclutterEnabled = QGroundControl.loadBoolGlobalSetting("FlyView/ViewControls/DeclutterEnabled", false)
+        _sharedTelemetryOverlayEnabled = QGroundControl.loadBoolGlobalSetting("FlyView/ViewControls/TelemetryOverlayEnabled", false)
+        _showCameraControls = QGroundControl.loadBoolGlobalSetting("FlyView/ViewControls/ShowCameraControls", true)
+        _restoringPersistedViewControls = false
+    }
+
     onVisibleChanged: {
         if (!visible) {
             dismissViewControlsPopup()
@@ -219,34 +229,47 @@ Item {
     }
 
     on_SharedViewPanModeChanged: {
+        if (!_restoringPersistedViewControls) {
+            QGroundControl.saveGlobalSetting("FlyView/ViewControls/PanMode", _sharedViewPanMode)
+        }
         _applySharedViewControlStateToAllViews()
     }
 
     on_SharedDeclutterEnabledChanged: {
+        if (!_restoringPersistedViewControls) {
+            QGroundControl.saveBoolGlobalSetting("FlyView/ViewControls/DeclutterEnabled", _sharedDeclutterEnabled)
+        }
         _applySharedViewControlStateToAllViews()
     }
 
     on_SharedTelemetryOverlayEnabledChanged: {
+        if (!_restoringPersistedViewControls) {
+            QGroundControl.saveBoolGlobalSetting("FlyView/ViewControls/TelemetryOverlayEnabled", _sharedTelemetryOverlayEnabled)
+        }
         _applySharedViewControlStateToAllViews()
     }
 
     on_ActiveViewControlChanged: {
-        _syncSharedViewControlStateFromControl(_activeViewControl)
+        _applySharedViewControlStateToAllViews()
     }
 
     onMapControlChanged: {
-        _syncSharedViewControlStateFromControl(mapControl)
         _applySharedViewControlStateToAllViews()
     }
 
     onMapControl3DChanged: {
-        _syncSharedViewControlStateFromControl(mapControl3D)
         _applySharedViewControlStateToAllViews()
     }
 
     Component.onCompleted: {
-        _syncSharedViewControlStateFromControl(_activeViewControl)
+        _restorePersistedViewControls()
         _applySharedViewControlStateToAllViews()
+    }
+
+    on_ShowCameraControlsChanged: {
+        if (!_restoringPersistedViewControls) {
+            QGroundControl.saveBoolGlobalSetting("FlyView/ViewControls/ShowCameraControls", _showCameraControls)
+        }
     }
 
     Connections {

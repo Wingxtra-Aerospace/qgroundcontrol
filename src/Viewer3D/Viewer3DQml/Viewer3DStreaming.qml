@@ -63,6 +63,43 @@ Item {
         return numericValue;
     }
 
+    function _qualityModeValue() {
+        return Math.round(_numberValue(_qualityModeFact ? _qualityModeFact.rawValue : 1, 1));
+    }
+
+    function _mapViewStatePollIntervalMs() {
+        switch (_qualityModeValue()) {
+        case 0:
+            return 750;
+        case 1:
+            return 500;
+        default:
+            return 300;
+        }
+    }
+
+    function _vehicleStateUpdateIntervalMs() {
+        if (!viewerOpen) {
+            switch (_qualityModeValue()) {
+            case 0:
+                return 650;
+            case 1:
+                return 520;
+            default:
+                return 420;
+            }
+        }
+
+        switch (_qualityModeValue()) {
+        case 0:
+            return 180;
+        case 1:
+            return 140;
+        default:
+            return 120;
+        }
+    }
+
     function _finiteOrNaN(value) {
         const numericValue = Number(value);
         return isFinite(numericValue) ? numericValue : Number.NaN;
@@ -1268,7 +1305,7 @@ Item {
 
     Timer {
         id: mapViewStatePollTimer
-        interval: 300
+        interval: root._mapViewStatePollIntervalMs()
         repeat: true
         running: root.viewerOpen && !webView.loading && (root._errorText.length === 0)
         onTriggered: root._pollCurrentMapViewState()
@@ -1402,7 +1439,7 @@ Item {
 
     Timer {
         id: vehicleStateUpdateTimer
-        interval: root.viewerOpen ? 120 : 420
+        interval: root._vehicleStateUpdateIntervalMs()
         repeat: true
         running: (root.viewerOpen || root._backgroundWarmReady) && !root._isLoading && (root._errorText.length === 0)
         onTriggered: root._pushVehicleStateToPage()

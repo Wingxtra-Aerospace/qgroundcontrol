@@ -118,7 +118,8 @@
     const DEFAULT_PITCH_DEGREES = 65.0;
     const DEFAULT_BEARING_DEGREES = 0.0;
     const DEFAULT_STYLE_URL = "mapbox://styles/mapbox/standard-satellite?optimize=true";
-    const PERFORMANCE_STYLE_URL = "mapbox://styles/mapbox/satellite-v9?optimize=true";
+    const BALANCED_STYLE_URL = "mapbox://styles/mapbox/satellite-v9?optimize=true";
+    const PERFORMANCE_STYLE_URL = "mapbox://styles/mapbox/dark-v11?optimize=true";
     const WHEEL_ZOOM_RATE = 1 / 2350;
     const TRACKPAD_ZOOM_RATE = 1 / 440;
     const CUSTOM_WHEEL_ZOOM_RATE = 1 / 900;
@@ -1327,6 +1328,20 @@
         switch (normalizeQualityMode(streamingConfig ? streamingConfig.qualityMode : QUALITY_MODE_BALANCED)) {
         case QUALITY_MODE_PERFORMANCE:
             return {
+                followCameraIntervalMs: 360,
+                autoPanCameraIntervalMs: 440,
+                followViewportMarginPx: 92,
+                autoPanViewportMarginPx: 108,
+                movingOverlayUpdateIntervalMs: 320,
+                staticOverlayUpdateIntervalMs: 140,
+                showTelemetryDuringMotion: false,
+                trailRefreshScaleMoving: 1.65,
+                trailRefreshScaleStatic: 1.28,
+                trailPointDensityScaleMoving: 1.65,
+                trailPointDensityScaleStatic: 1.25
+            };
+        case QUALITY_MODE_BALANCED:
+            return {
                 followCameraIntervalMs: 320,
                 autoPanCameraIntervalMs: 400,
                 followViewportMarginPx: 80,
@@ -1340,6 +1355,7 @@
                 trailPointDensityScaleStatic: 1.15
             };
         case QUALITY_MODE_QUALITY:
+        default:
             return {
                 followCameraIntervalMs: 180,
                 autoPanCameraIntervalMs: 240,
@@ -1353,21 +1369,6 @@
                 trailPointDensityScaleMoving: 0.90,
                 trailPointDensityScaleStatic: 0.82
             };
-        case QUALITY_MODE_BALANCED:
-        default:
-            return {
-                followCameraIntervalMs: 240,
-                autoPanCameraIntervalMs: 300,
-                followViewportMarginPx: 52,
-                autoPanViewportMarginPx: 64,
-                movingOverlayUpdateIntervalMs: 180,
-                staticOverlayUpdateIntervalMs: 90,
-                showTelemetryDuringMotion: false,
-                trailRefreshScaleMoving: 1.22,
-                trailRefreshScaleStatic: 1.0,
-                trailPointDensityScaleMoving: 1.18,
-                trailPointDensityScaleStatic: 1.0
-            };
         }
     }
 
@@ -1375,8 +1376,9 @@
         switch (normalizeQualityMode(qualityMode)) {
         case QUALITY_MODE_PERFORMANCE:
             return PERFORMANCE_STYLE_URL;
-        case QUALITY_MODE_QUALITY:
         case QUALITY_MODE_BALANCED:
+            return BALANCED_STYLE_URL;
+        case QUALITY_MODE_QUALITY:
         default:
             return DEFAULT_STYLE_URL;
         }
@@ -1390,8 +1392,9 @@
         switch (normalizeQualityMode(qualityMode)) {
         case QUALITY_MODE_PERFORMANCE:
             return 0;
-        case QUALITY_MODE_QUALITY:
         case QUALITY_MODE_BALANCED:
+            return 0;
+        case QUALITY_MODE_QUALITY:
         default:
             return 120;
         }
@@ -1402,7 +1405,7 @@
     }
 
     function crossSourceCollisionsForQualityMode(qualityMode) {
-        return normalizeQualityMode(qualityMode) !== QUALITY_MODE_PERFORMANCE;
+        return normalizeQualityMode(qualityMode) === QUALITY_MODE_QUALITY;
     }
 
     function currentCrossSourceCollisions() {
@@ -1412,6 +1415,21 @@
     function maxPitchForQualityMode(qualityMode, zoomValue) {
         switch (normalizeQualityMode(qualityMode)) {
         case QUALITY_MODE_PERFORMANCE: {
+            const zoom = Number(zoomValue);
+            if (Number.isFinite(zoom)) {
+                if (zoom <= 9.0) {
+                    return 66;
+                }
+                if (zoom <= 10.0) {
+                    return 68;
+                }
+                if (zoom <= 12.0) {
+                    return 70;
+                }
+            }
+            return 72;
+        }
+        case QUALITY_MODE_BALANCED: {
             const zoom = Number(zoomValue);
             if (Number.isFinite(zoom)) {
                 if (zoom <= 10.0) {
@@ -1424,7 +1442,6 @@
             return 78;
         }
         case QUALITY_MODE_QUALITY:
-        case QUALITY_MODE_BALANCED:
         default:
             return 85;
         }
@@ -1458,14 +1475,14 @@
         case QUALITY_MODE_PERFORMANCE:
             return {
                 tileSize: 512,
+                maxzoom: 10
+            };
+        case QUALITY_MODE_BALANCED:
+            return {
+                tileSize: 512,
                 maxzoom: 11
             };
         case QUALITY_MODE_QUALITY:
-            return {
-                tileSize: 512,
-                maxzoom: 14
-            };
-        case QUALITY_MODE_BALANCED:
         default:
             return {
                 tileSize: 512,
@@ -1482,11 +1499,15 @@
         switch (normalizeQualityMode(qualityMode)) {
         case QUALITY_MODE_PERFORMANCE:
             return {
+                minTileCacheSize: 192,
+                maxTileCacheSize: 768
+            };
+        case QUALITY_MODE_BALANCED:
+            return {
                 minTileCacheSize: 320,
                 maxTileCacheSize: 1280
             };
         case QUALITY_MODE_QUALITY:
-        case QUALITY_MODE_BALANCED:
         default:
             return {
                 minTileCacheSize: 256,
@@ -1502,9 +1523,10 @@
     function maxParallelImageRequestsForQualityMode(qualityMode) {
         switch (normalizeQualityMode(qualityMode)) {
         case QUALITY_MODE_PERFORMANCE:
+            return 8;
+        case QUALITY_MODE_BALANCED:
             return 12;
         case QUALITY_MODE_QUALITY:
-        case QUALITY_MODE_BALANCED:
         default:
             return 16;
         }
@@ -1512,6 +1534,29 @@
 
     function currentMaxParallelImageRequests() {
         return maxParallelImageRequestsForQualityMode(streamingConfig ? streamingConfig.qualityMode : QUALITY_MODE_BALANCED);
+    }
+
+    function fogOptionsForQualityMode(qualityMode) {
+        switch (normalizeQualityMode(qualityMode)) {
+        case QUALITY_MODE_PERFORMANCE:
+            return {
+                range: [0.55, 1.35],
+                color: "rgba(13, 18, 24, 0.80)",
+                "high-color": "rgba(34, 45, 60, 0.42)",
+                "space-color": "rgba(6, 10, 16, 1)",
+                "horizon-blend": 0.06
+            };
+        case QUALITY_MODE_BALANCED:
+            return {
+                range: [0.75, 1.70],
+                color: "rgba(60, 70, 84, 0.24)",
+                "high-color": "rgba(112, 128, 150, 0.12)",
+                "space-color": "rgba(7, 12, 20, 1)",
+                "horizon-blend": 0.12
+            };
+        default:
+            return null;
+        }
     }
 
     function desiredMapboxWorkerCount() {
@@ -1560,7 +1605,7 @@
     }
 
     function shouldRenderBuildingOutlineInQualityMode(qualityMode) {
-        return normalizeQualityMode(qualityMode) !== QUALITY_MODE_PERFORMANCE;
+        return normalizeQualityMode(qualityMode) === QUALITY_MODE_QUALITY;
     }
 
     function shouldRenderMissionAnnotationsInQualityMode(qualityMode) {
@@ -1570,10 +1615,11 @@
     function missionTubeRadialSegmentsForQualityMode(qualityMode) {
         switch (normalizeQualityMode(qualityMode)) {
         case QUALITY_MODE_PERFORMANCE:
+            return 5;
+        case QUALITY_MODE_BALANCED:
             return 6;
         case QUALITY_MODE_QUALITY:
             return MISSION_TUBE_RADIAL_SEGMENTS;
-        case QUALITY_MODE_BALANCED:
         default:
             return 8;
         }
@@ -1586,10 +1632,11 @@
     function missionDirectionConeRadialSegmentsForQualityMode(qualityMode) {
         switch (normalizeQualityMode(qualityMode)) {
         case QUALITY_MODE_PERFORMANCE:
+            return 3;
+        case QUALITY_MODE_BALANCED:
             return 4;
         case QUALITY_MODE_QUALITY:
             return MISSION_DIRECTION_CONE_RADIAL_SEGMENTS;
-        case QUALITY_MODE_BALANCED:
         default:
             return 6;
         }
@@ -3863,15 +3910,20 @@
 
         console.warn("[Streaming3D] Buildings layer stack refreshed source:", BUILDING_VECTOR_SOURCE_ID, "zoom:", BUILDING_GROWTH_START_ZOOM, "->", BUILDING_GROWTH_END_ZOOM);
 
-        if (ENABLE_ATMOSPHERIC_FOG && typeof map.setFog === "function") {
+        const fogOptions = fogOptionsForQualityMode(streamingConfig ? streamingConfig.qualityMode : QUALITY_MODE_BALANCED);
+        if ((ENABLE_ATMOSPHERIC_FOG || fogOptions) && typeof map.setFog === "function") {
             try {
-                map.setFog({
-                    range: [-1.0, 2.0],
-                    color: "rgba(186, 210, 235, 0.32)",
-                    "high-color": "rgba(36, 92, 158, 0.12)",
-                    "space-color": "rgba(10, 18, 32, 1)",
-                    "horizon-blend": 0.2
-                });
+                if (fogOptions) {
+                    map.setFog(fogOptions);
+                } else {
+                    map.setFog({
+                        range: [-1.0, 2.0],
+                        color: "rgba(186, 210, 235, 0.32)",
+                        "high-color": "rgba(36, 92, 158, 0.12)",
+                        "space-color": "rgba(10, 18, 32, 1)",
+                        "horizon-blend": 0.2
+                    });
+                }
             } catch (fogError) {
                 console.warn("fog setup skipped:", fogError);
             }

@@ -31,6 +31,7 @@ Item {
     property bool declutterEnabled: false
     property bool vehicleTelemetryOverlayEnabled: false
     property bool buildingsEnabled: true
+    property bool _restoringPersistedBuildingsEnabled: false
     property var _activeVehicle: QGroundControl.multiVehicleManager.activeVehicle
     property bool canCenterVehicle: !!(_activeVehicle && _activeVehicle.coordinate && _activeVehicle.coordinate.isValid)
 
@@ -248,6 +249,12 @@ Item {
     function setBuildingsEnabled(enabled) {
         buildingsEnabled = (enabled === true)
         _pushBuildingsEnabledToStreaming3D()
+    }
+
+    function _restorePersistedBuildingsEnabled() {
+        _restoringPersistedBuildingsEnabled = true
+        buildingsEnabled = QGroundControl.loadBoolGlobalSetting("FlyView/ViewControls/BuildingsEnabled", true)
+        _restoringPersistedBuildingsEnabled = false
     }
 
     function centerOnActiveVehicle() {
@@ -485,11 +492,15 @@ Item {
     }
 
     onBuildingsEnabledChanged: {
+        if (!_restoringPersistedBuildingsEnabled) {
+            QGroundControl.saveBoolGlobalSetting("FlyView/ViewControls/BuildingsEnabled", buildingsEnabled === true)
+        }
         _pushBuildingsEnabledToStreaming3D()
     }
 
     Component.onCompleted: {
         // Match 2D behavior: default to manual overview mode on startup.
+        _restorePersistedBuildingsEnabled()
         showOverview()
         _prewarmStreaming3D()
     }
