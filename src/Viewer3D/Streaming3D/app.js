@@ -2604,6 +2604,7 @@
             frameType: frameType,
             validTerrain: rawWaypoint.validTerrain === true,
             syntheticReturnHome: rawWaypoint.syntheticReturnHome === true,
+            hideMarker: rawWaypoint.hideMarker === true,
             landCommand: rawWaypoint.landCommand === true,
             suppressVerticalLine: rawWaypoint.suppressVerticalLine === true,
             latitude: clampLatitude(latitude),
@@ -5805,6 +5806,7 @@
                     displayAltitudeAmsl: displayRenderAltitudeAmsl,
                     groundRenderAltitudeAmsl: groundRenderAltitudeAmsl,
                     syntheticReturnHome: isSyntheticReturnHome,
+                    hideMarker: waypoint.hideMarker === true,
                     landCommand: waypoint.landCommand === true,
                     suppressVerticalLine: waypoint.suppressVerticalLine === true
                 });
@@ -5838,7 +5840,7 @@
                     }
                 }
 
-                if (!isSyntheticReturnHome) {
+                if (!isSyntheticReturnHome && waypoint.hideMarker !== true) {
                     if (ENABLE_MISSION_WAYPOINT_LABELS) {
                         debugLabels.push({
                             longitude: waypoint.longitude,
@@ -6022,7 +6024,7 @@
                 if (!pointMeta) {
                     continue;
                 }
-                if (pointMeta && pointMeta.syntheticReturnHome === true) {
+                if (pointMeta && (pointMeta.syntheticReturnHome === true || pointMeta.hideMarker === true)) {
                     continue;
                 }
                 waypointVertices.push(

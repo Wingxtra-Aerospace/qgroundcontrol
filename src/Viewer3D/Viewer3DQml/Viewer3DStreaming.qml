@@ -460,6 +460,72 @@ Item {
         return null;
     }
 
+    function _nextMissionCoordinateAfterIndex(visualItems, startIndex) {
+        if (!visualItems || !isFinite(Number(visualItems.count))) {
+            return null;
+        }
+
+        for (let i = Number(startIndex) + 1; i < visualItems.count; i++) {
+            const item = visualItems.get(i);
+            if (!item || item.homePosition === true) {
+                continue;
+            }
+
+            if (item.specifiesCoordinate === true &&
+                    item.coordinate &&
+                    item.coordinate.isValid === true) {
+                return item.coordinate;
+            }
+        }
+
+        return null;
+    }
+
+    function _fixedWingTakeoffMarkerCoordinate(item, visualItems, visualIndex, homeCoordinate, homeAmsl) {
+        if (!item ||
+                item.isTakeoffItem !== true ||
+                item.specifiesCoordinate === true ||
+                !homeCoordinate ||
+                homeCoordinate.isValid !== true ||
+                !isFinite(homeAmsl)) {
+            return null;
+        }
+
+        const nextCoordinate = _nextMissionCoordinateAfterIndex(visualItems, visualIndex);
+        if (!nextCoordinate || nextCoordinate.isValid !== true) {
+            return null;
+        }
+
+        const altitudeInfo = _waypointAltitudeInfo(item, homeAmsl);
+        if (!isFinite(altitudeInfo.altitudeAmsl)) {
+            return null;
+        }
+
+        const legDistanceMeters = Number(homeCoordinate.distanceTo(nextCoordinate));
+        if (!isFinite(legDistanceMeters) || legDistanceMeters < 1) {
+            return null;
+        }
+
+        const altitudeGainMeters = Math.max(0, Number(altitudeInfo.altitudeAmsl) - Number(homeAmsl));
+        const nominalClimbGradient = 0.12;
+        const nominalClimbDistanceMeters = altitudeGainMeters > 0.5
+            ? (altitudeGainMeters / nominalClimbGradient)
+            : (legDistanceMeters * 0.25);
+        const minPlacementDistanceMeters = Math.min(Math.max(60, legDistanceMeters * 0.2), legDistanceMeters * 0.65);
+        const maxPlacementDistanceMeters = Math.max(minPlacementDistanceMeters, legDistanceMeters * 0.7);
+        const placementDistanceMeters = Math.max(
+            minPlacementDistanceMeters,
+            Math.min(nominalClimbDistanceMeters, maxPlacementDistanceMeters)
+        );
+        const azimuthDegrees = Number(homeCoordinate.azimuthTo(nextCoordinate));
+        if (!isFinite(azimuthDegrees)) {
+            return null;
+        }
+
+        const coordinate = homeCoordinate.atDistanceAndAzimuth(placementDistanceMeters, azimuthDegrees);
+        return coordinate && coordinate.isValid === true ? coordinate : null;
+    }
+
     function _isFixedWingVehicle(vehicle) {
         return !!(vehicle && vehicle.fixedWing === true && vehicle.vtol !== true);
     }
@@ -677,7 +743,10 @@ Item {
                 landingPatterns.push(fixedWingLandingPattern);
             }
 
-            const coordinate = _coordinateForMissionItem(item, homeCoordinate, allowTakeoffHomeFallback);
+            const fixedWingTakeoffCoordinate = fixedWingProfile
+                ? _fixedWingTakeoffMarkerCoordinate(item, visualItems, i, homeCoordinate, homeAmsl)
+                : null;
+            const coordinate = fixedWingTakeoffCoordinate || _coordinateForMissionItem(item, homeCoordinate, allowTakeoffHomeFallback);
             if (!coordinate || coordinate.isValid !== true) {
                 continue;
             }
@@ -695,9 +764,42 @@ Item {
 
             let routeAltitudeAmsl = altitudeInfo.altitudeAmsl;
             const landCommand = (item.isLandCommand === true);
+            const fixedWingTakeoffVisual = fixedWingProfile && item.isTakeoffItem === true;
+            if (fixedWingTakeoffCoordinate &&
+                    !lastRouteWaypoint &&
+                    homeCoordinate &&
+                    homeCoordinate.isValid === true &&
+                    isFinite(homeAmsl)) {
+                const homeLatitude = _finiteOrNaN(homeCoordinate.latitude);
+                const homeLongitude = _finiteOrNaN(homeCoordinate.longitude);
+                const homeGroundAmsl = _finiteOrNaN(homeCoordinate.altitude);
+                if (isFinite(homeLatitude) && isFinite(homeLongitude)) {
+                    waypoints.push({
+                        visualIndex: i - 0.5,
+                        sequenceNumber: isFinite(Number(item.sequenceNumber)) ? (Number(item.sequenceNumber) - 0.5) : (i - 0.5),
+                        label: "",
+                        latitude: homeLatitude,
+                        longitude: homeLongitude,
+                        altitudeInputMeters: Number.NaN,
+                        altitudeAmsl: homeAmsl,
+                        altitudeAMSL_m: homeAmsl,
+                        routeAltitudeAmsl: homeAmsl,
+                        groundAltitudeAmsl: homeGroundAmsl,
+                        groundAMSL_m: homeGroundAmsl,
+                        displayAltitudeAmsl: homeAmsl,
+                        frameType: "AMSL",
+                        validTerrain: false,
+                        suppressVerticalLine: true,
+                        hideMarker: true,
+                        syntheticFixedWingTakeoffStart: true
+                    });
+                    lastRouteWaypoint = waypoints[waypoints.length - 1];
+                }
+            }
             if (fixedWingProfile &&
                     item.isTakeoffItem === true &&
                     item.specifiesCoordinate !== true &&
+                    !fixedWingTakeoffCoordinate &&
                     homeCoordinate &&
                     homeCoordinate.isValid === true &&
                     isFinite(homeAmsl)) {
@@ -727,7 +829,7 @@ Item {
                 frameType: altitudeInfo.frameType,
                 validTerrain: altitudeInfo.validTerrain,
                 landCommand: landCommand,
-                suppressVerticalLine: !!fixedWingLandingPattern
+                suppressVerticalLine: !!fixedWingLandingPattern || fixedWingTakeoffVisual
             });
             lastRouteWaypoint = waypoints[waypoints.length - 1];
         }
