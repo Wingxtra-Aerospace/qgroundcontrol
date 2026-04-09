@@ -251,7 +251,15 @@ Item {
         const altitudeAmslFactValue = vehicle.altitudeAMSL ? vehicle.altitudeAMSL.rawValue : Number.NaN;
         const altitudeRelativeFactValue = vehicle.altitudeRelative ? vehicle.altitudeRelative.rawValue : Number.NaN;
         const altitudeAboveTerrainFactValue = vehicle.altitudeAboveTerr ? vehicle.altitudeAboveTerr.rawValue : Number.NaN;
+        const groundSpeedFactValue = vehicle.groundSpeed ? vehicle.groundSpeed.rawValue : Number.NaN;
         const coordinateAltitude = vehicleCoordinate ? vehicleCoordinate.altitude : Number.NaN;
+        const homeCoordinate = _homeCoordinateForTakeoffForVehicle(vehicle, vehicleMissionController);
+        const homeLatitude = homeCoordinate && homeCoordinate.isValid
+            ? _numberValue(homeCoordinate.latitude, Number.NaN)
+            : Number.NaN;
+        const homeLongitude = homeCoordinate && homeCoordinate.isValid
+            ? _numberValue(homeCoordinate.longitude, Number.NaN)
+            : Number.NaN;
 
         const altitudeAmsl = isFinite(_numberValue(altitudeAmslFactValue, Number.NaN))
             ? _numberValue(altitudeAmslFactValue, Number.NaN)
@@ -265,10 +273,15 @@ Item {
             heading: _numberValue(headingValue, 0),
             iconSource: "/qmlimages/vehicleArrowOpaque.svg",
             iconColor: _vehicleIconColorForId(vehicleKey),
+            armed: !!(vehicle && vehicle.armed === true),
+            flying: !!(vehicle && vehicle.flying === true),
             altitudeAmsl: altitudeAmsl,
             altitudeRelative: _numberValue(altitudeRelativeFactValue, Number.NaN),
             altitudeAboveTerrain: _numberValue(altitudeAboveTerrainFactValue, Number.NaN),
+            groundSpeed: _numberValue(groundSpeedFactValue, Number.NaN),
             homeAltitudeAmsl: _homeAltitudeAmslForVehicle(vehicle, vehicleMissionController),
+            homeLatitude: homeLatitude,
+            homeLongitude: homeLongitude,
             fixedWing: _isFixedWingVehicle(vehicle),
             vtol: !!(vehicle && vehicle.vtol === true)
         };
@@ -763,6 +776,10 @@ Item {
             }
 
             let routeAltitudeAmsl = altitudeInfo.altitudeAmsl;
+            let displayFrameType = altitudeInfo.frameType;
+            let displayInputAltitudeMeters = altitudeInfo.inputAltitude;
+            let routeFrameType = altitudeInfo.frameType;
+            let routeInputAltitudeMeters = altitudeInfo.inputAltitude;
             const landCommand = (item.isLandCommand === true);
             const fixedWingTakeoffVisual = fixedWingProfile && item.isTakeoffItem === true;
             if (fixedWingTakeoffCoordinate &&
@@ -811,6 +828,16 @@ Item {
                 // Multicopter/VTOL land behavior is "arrive above the land point, then descend vertically".
                 // Keep the route point at the incoming leg altitude so the 3D path matches that intent.
                 routeAltitudeAmsl = lastRouteWaypoint.altitudeAmsl;
+                if (isFinite(homeAmsl)) {
+                    routeFrameType = "RELATIVE";
+                    routeInputAltitudeMeters = routeAltitudeAmsl - homeAmsl;
+                }
+            }
+            if (fixedWingLandingPattern &&
+                    isFinite(homeAmsl) &&
+                    isFinite(altitudeInfo.altitudeAmsl)) {
+                displayFrameType = "RELATIVE";
+                displayInputAltitudeMeters = altitudeInfo.altitudeAmsl - homeAmsl;
             }
 
             waypoints.push({
@@ -819,14 +846,16 @@ Item {
                 label: _missionLabel(item, i),
                 latitude: latitude,
                 longitude: longitude,
-                altitudeInputMeters: altitudeInfo.inputAltitude,
+                altitudeInputMeters: displayInputAltitudeMeters,
                 altitudeAmsl: routeAltitudeAmsl,
                 altitudeAMSL_m: routeAltitudeAmsl,
                 routeAltitudeAmsl: routeAltitudeAmsl,
+                routeFrameType: routeFrameType,
+                routeInputAltitudeMeters: routeInputAltitudeMeters,
                 groundAltitudeAmsl: altitudeInfo.groundAltitudeAmsl,
                 groundAMSL_m: altitudeInfo.groundAltitudeAmsl,
                 displayAltitudeAmsl: altitudeInfo.altitudeAmsl,
-                frameType: altitudeInfo.frameType,
+                frameType: displayFrameType,
                 validTerrain: altitudeInfo.validTerrain,
                 landCommand: landCommand,
                 suppressVerticalLine: !!fixedWingLandingPattern || fixedWingTakeoffVisual
@@ -850,21 +879,29 @@ Item {
                     : (isFinite(homeAmsl) ? homeAmsl : Number.NaN));
 
             if (isFinite(homeLatitude) && isFinite(homeLongitude) && isFinite(returnAltitudeAmsl)) {
+                const syntheticReturnRelativeAltitude = (!fixedWingProfile && isFinite(homeAmsl))
+                    ? (returnAltitudeAmsl - homeAmsl)
+                    : Number.NaN;
                 waypoints.push({
                     visualIndex: visualItems.count,
                     sequenceNumber: isFinite(lastRouteWaypoint.sequenceNumber) ? (lastRouteWaypoint.sequenceNumber + 1) : visualItems.count,
                     label: "H",
                     latitude: homeLatitude,
                     longitude: homeLongitude,
-                    altitudeInputMeters: Number.NaN,
+                    altitudeInputMeters: syntheticReturnRelativeAltitude,
                     altitudeAmsl: returnAltitudeAmsl,
                     altitudeAMSL_m: returnAltitudeAmsl,
+                    routeAltitudeAmsl: returnAltitudeAmsl,
+                    routeFrameType: fixedWingProfile ? "AMSL" : "RELATIVE",
+                    routeInputAltitudeMeters: syntheticReturnRelativeAltitude,
                     groundAltitudeAmsl: homeGroundAmsl,
                     groundAMSL_m: homeGroundAmsl,
-                    frameType: "AMSL",
+                    displayAltitudeAmsl: returnAltitudeAmsl,
+                    frameType: fixedWingProfile ? "AMSL" : "RELATIVE",
                     validTerrain: false,
                     syntheticReturnHome: true,
-                    suppressVerticalLine: fixedWingProfile
+                    suppressVerticalLine: fixedWingProfile,
+                    hideMarker: fixedWingProfile
                 });
 
                 // 2D always shows direction guidance on the final route segment.
@@ -894,6 +931,8 @@ Item {
             vehicleId: _stringValue(vehicleId),
             altitudeBiasMeters: isFinite(altitudeBiasMeters) ? altitudeBiasMeters : 0,
             homeAltitudeAmsl: homeAmsl,
+            homeLatitude: homeCoordinate && homeCoordinate.isValid ? _numberValue(homeCoordinate.latitude, Number.NaN) : Number.NaN,
+            homeLongitude: homeCoordinate && homeCoordinate.isValid ? _numberValue(homeCoordinate.longitude, Number.NaN) : Number.NaN,
             waypoints: waypoints,
             directionArrows: directionArrows,
             landingPatterns: landingPatterns
@@ -910,6 +949,8 @@ Item {
                 vehicleId: _stringValue(vehicleId),
                 altitudeBiasMeters: isFinite(altitudeBiasMeters) ? altitudeBiasMeters : 0,
                 homeAltitudeAmsl: _homeAltitudeAmslForVehicle(vehicle, missionController),
+                homeLatitude: Number.NaN,
+                homeLongitude: Number.NaN,
                 waypoints: [],
                 directionArrows: [],
                 landingPatterns: []

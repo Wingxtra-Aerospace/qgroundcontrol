@@ -2036,6 +2036,8 @@
         const altitudeAboveTerrain = Number(vehicleState.altitudeAboveTerrain);
         const groundSpeed = Number(vehicleState.groundSpeed);
         const homeAltitudeAmsl = Number(vehicleState.homeAltitudeAmsl);
+        const homeLatitude = Number(vehicleState.homeLatitude);
+        const homeLongitude = Number(vehicleState.homeLongitude);
         const vehicleId = vehicleState.id !== undefined && vehicleState.id !== null
             ? String(vehicleState.id)
             : "active";
@@ -2054,6 +2056,8 @@
             altitudeAboveTerrain: Number.isFinite(altitudeAboveTerrain) ? altitudeAboveTerrain : Number.NaN,
             groundSpeed: Number.isFinite(groundSpeed) ? groundSpeed : Number.NaN,
             homeAltitudeAmsl: Number.isFinite(homeAltitudeAmsl) ? homeAltitudeAmsl : Number.NaN,
+            homeLatitude: Number.isFinite(homeLatitude) ? clampLatitude(homeLatitude) : Number.NaN,
+            homeLongitude: Number.isFinite(homeLongitude) ? normalizeLongitude(homeLongitude) : Number.NaN,
             fixedWing: vehicleState.fixedWing === true,
             vtol: vehicleState.vtol === true
         };
@@ -2488,7 +2492,79 @@
                 relativeMeters: Number.NaN,
                 homeAmslMeters: Number.NaN,
                 terrainAmslMeters: Number.NaN,
+                visualHomeAmslMeters: Number.NaN,
                 source: "fallback_zero"
+            };
+        }
+
+        const hasRelative = Number.isFinite(normalizedVehicleState.altitudeRelative);
+        const hasHome = Number.isFinite(normalizedVehicleState.homeAltitudeAmsl);
+        const hasHomeCoordinate =
+            Number.isFinite(normalizedVehicleState.homeLatitude) &&
+            Number.isFinite(normalizedVehicleState.homeLongitude);
+        const currentTerrainAmsl = (elevationEnabled === true)
+            ? sampleTerrainAltitudeAmsl(
+                normalizedVehicleState.longitude,
+                normalizedVehicleState.latitude,
+                false
+            )
+            : Number.NaN;
+        const homeTerrainAmsl = (elevationEnabled === true && hasHomeCoordinate)
+            ? sampleTerrainAltitudeAmsl(
+                normalizedVehicleState.homeLongitude,
+                normalizedVehicleState.homeLatitude,
+                false
+            )
+            : Number.NaN;
+
+        if (elevationEnabled !== true) {
+            const hasAmsl = Number.isFinite(normalizedVehicleState.altitudeAmsl);
+            const hasReportedAgl = Number.isFinite(normalizedVehicleState.altitudeAboveTerrain);
+            const resolvedRelative = hasRelative
+                ? normalizedVehicleState.altitudeRelative
+                : (
+                    hasAmsl && hasHome
+                        ? (normalizedVehicleState.altitudeAmsl - normalizedVehicleState.homeAltitudeAmsl)
+                        : (hasReportedAgl ? normalizedVehicleState.altitudeAboveTerrain : Number.NaN)
+                );
+            const resolvedAmsl = Number.isFinite(resolvedRelative) && hasHome
+                ? (normalizedVehicleState.homeAltitudeAmsl + resolvedRelative)
+                : (hasAmsl ? normalizedVehicleState.altitudeAmsl : Number.NaN);
+            const flatAglMeters = Number.isFinite(resolvedRelative)
+                ? Math.max(0.0, resolvedRelative)
+                : 0.0;
+
+            return {
+                aglMeters: flatAglMeters,
+                amslMeters: Number.isFinite(resolvedAmsl) ? resolvedAmsl : Number.NaN,
+                relativeMeters: Number.isFinite(resolvedRelative) ? resolvedRelative : Number.NaN,
+                homeAmslMeters: hasHome ? normalizedVehicleState.homeAltitudeAmsl : Number.NaN,
+                terrainAmslMeters: hasHome ? normalizedVehicleState.homeAltitudeAmsl : Number.NaN,
+                visualHomeAmslMeters: hasHome ? normalizedVehicleState.homeAltitudeAmsl : Number.NaN,
+                terrainHomeDeltaMeters: 0.0,
+                source: "flat_relative_home"
+            };
+        }
+
+        if (elevationEnabled === true &&
+                hasRelative &&
+                Number.isFinite(currentTerrainAmsl) &&
+                Number.isFinite(homeTerrainAmsl)) {
+            const terrainHomeDeltaMeters = currentTerrainAmsl - homeTerrainAmsl;
+            const aglMeters = Math.max(
+                0.0,
+                normalizedVehicleState.altitudeRelative - terrainHomeDeltaMeters
+            );
+            const renderAmslMeters = homeTerrainAmsl + normalizedVehicleState.altitudeRelative;
+            return {
+                aglMeters: aglMeters,
+                amslMeters: renderAmslMeters,
+                relativeMeters: normalizedVehicleState.altitudeRelative,
+                homeAmslMeters: hasHome ? normalizedVehicleState.homeAltitudeAmsl : homeTerrainAmsl,
+                terrainAmslMeters: currentTerrainAmsl,
+                terrainHomeDeltaMeters: terrainHomeDeltaMeters,
+                visualHomeAmslMeters: homeTerrainAmsl,
+                source: "relative_home_terrain"
             };
         }
 
@@ -2501,14 +2577,13 @@
                 altitudeAboveTerrain: normalizedVehicleState.altitudeAboveTerrain
             });
             if (resolved && Number.isFinite(Number(resolved.aglMeters))) {
+                resolved.visualHomeAmslMeters = Number.NaN;
                 return resolved;
             }
         }
 
         const hasAmsl = Number.isFinite(normalizedVehicleState.altitudeAmsl);
-        const hasRelative = Number.isFinite(normalizedVehicleState.altitudeRelative);
         const hasReportedAgl = Number.isFinite(normalizedVehicleState.altitudeAboveTerrain);
-        const hasHome = Number.isFinite(normalizedVehicleState.homeAltitudeAmsl);
         const amslFromRelative = (hasRelative && hasHome)
             ? (normalizedVehicleState.homeAltitudeAmsl + normalizedVehicleState.altitudeRelative)
             : Number.NaN;
@@ -2549,6 +2624,7 @@
             relativeMeters: Number.isFinite(resolvedRelative) ? resolvedRelative : Number.NaN,
             homeAmslMeters: hasHome ? normalizedVehicleState.homeAltitudeAmsl : Number.NaN,
             terrainAmslMeters: terrainAmslMeters,
+            visualHomeAmslMeters: Number.NaN,
             terrainHomeDeltaMeters: Number.isFinite(terrainAmslMeters) && hasHome
                 ? (terrainAmslMeters - normalizedVehicleState.homeAltitudeAmsl)
                 : Number.NaN,
@@ -2584,6 +2660,9 @@
         const inputAltitudeMeters = Number(
             rawWaypoint.altitudeInputMeters !== undefined ? rawWaypoint.altitudeInputMeters : rawWaypoint.inputAltitudeMeters
         );
+        const routeInputAltitudeMeters = Number(
+            rawWaypoint.routeInputAltitudeMeters !== undefined ? rawWaypoint.routeInputAltitudeMeters : routeAltitudeAmsl
+        );
         if (!Number.isFinite(latitude) ||
                 !Number.isFinite(longitude) ||
                 !Number.isFinite(altitudeAmsl)) {
@@ -2595,6 +2674,12 @@
             : "AMSL";
         const frameType = rawFrameType === "RELATIVE" || rawFrameType === "AGL"
             ? rawFrameType
+            : "AMSL";
+        const rawRouteFrameType = rawWaypoint.routeFrameType !== undefined && rawWaypoint.routeFrameType !== null
+            ? String(rawWaypoint.routeFrameType).toUpperCase()
+            : rawFrameType;
+        const routeFrameType = rawRouteFrameType === "RELATIVE" || rawRouteFrameType === "AGL"
+            ? rawRouteFrameType
             : "AMSL";
 
         return {
@@ -2610,8 +2695,10 @@
             latitude: clampLatitude(latitude),
             longitude: normalizeLongitude(longitude),
             inputAltitudeMeters: Number.isFinite(inputAltitudeMeters) ? inputAltitudeMeters : Number.NaN,
+            routeInputAltitudeMeters: Number.isFinite(routeInputAltitudeMeters) ? routeInputAltitudeMeters : Number.NaN,
             altitudeAmsl: altitudeAmsl,
             routeAltitudeAmsl: Number.isFinite(routeAltitudeAmsl) ? routeAltitudeAmsl : altitudeAmsl,
+            routeFrameType: routeFrameType,
             displayAltitudeAmsl: Number.isFinite(displayAltitudeAmsl) ? displayAltitudeAmsl : altitudeAmsl,
             groundAltitudeAmsl: groundAltitudeAmsl
         };
@@ -2705,6 +2792,8 @@
                     : "mission",
                 altitudeBiasMeters: 0.0,
                 homeAltitudeAmsl: Number.NaN,
+                homeLatitude: Number.NaN,
+                homeLongitude: Number.NaN,
                 waypoints: [],
                 directionArrows: [],
                 landingPatterns: []
@@ -2743,6 +2832,8 @@
                 : "mission",
             altitudeBiasMeters: Number.isFinite(Number(missionData.altitudeBiasMeters)) ? Number(missionData.altitudeBiasMeters) : 0.0,
             homeAltitudeAmsl: Number.isFinite(Number(missionData.homeAltitudeAmsl)) ? Number(missionData.homeAltitudeAmsl) : Number.NaN,
+            homeLatitude: Number.isFinite(Number(missionData.homeLatitude)) ? clampLatitude(Number(missionData.homeLatitude)) : Number.NaN,
+            homeLongitude: Number.isFinite(Number(missionData.homeLongitude)) ? normalizeLongitude(Number(missionData.homeLongitude)) : Number.NaN,
             waypoints: waypoints,
             directionArrows: directionArrows,
             landingPatterns: landingPatterns
@@ -2796,6 +2887,45 @@
         }
         const baselineAmsl = Number.isFinite(homeAltitudeAmsl) ? homeAltitudeAmsl : 0.0;
         return altitudeAmsl - baselineAmsl;
+    }
+
+    function missionVisualHomeAltitudeAmsl(missionData) {
+        if (elevationEnabled !== true || !missionData) {
+            return Number.NaN;
+        }
+
+        const homeLatitude = Number(missionData.homeLatitude);
+        const homeLongitude = Number(missionData.homeLongitude);
+        if (!Number.isFinite(homeLatitude) || !Number.isFinite(homeLongitude)) {
+            return Number.NaN;
+        }
+
+        return sampleTerrainAltitudeAmsl(homeLongitude, homeLatitude, false);
+    }
+
+    function resolveMissionLogicalRenderAltitudeAmsl(logicalAltitudeAmsl, missionHomeAltitudeAmsl, missionVisualHomeAmsl, frameType, inputAltitudeMeters, syntheticReturnHome) {
+        if (!Number.isFinite(logicalAltitudeAmsl)) {
+            return Number.NaN;
+        }
+
+        if (elevationEnabled !== true) {
+            return logicalAltitudeAmsl;
+        }
+
+        const effectiveFrameType = frameType ? String(frameType).toUpperCase() : "AMSL";
+        const hasLogicalHome = Number.isFinite(missionHomeAltitudeAmsl);
+        const hasVisualHome = Number.isFinite(missionVisualHomeAmsl);
+
+        if ((effectiveFrameType === "RELATIVE" || syntheticReturnHome === true) && hasLogicalHome && hasVisualHome) {
+            const relativeMeters = Number.isFinite(inputAltitudeMeters)
+                ? inputAltitudeMeters
+                : (logicalAltitudeAmsl - missionHomeAltitudeAmsl);
+            if (Number.isFinite(relativeMeters)) {
+                return missionVisualHomeAmsl + relativeMeters;
+            }
+        }
+
+        return logicalAltitudeAmsl;
     }
 
     function resolveGroundAltitudeAmsl(waypoint, homeAltitudeAmsl) {
@@ -4413,6 +4543,17 @@
             return 0.0;
         }
 
+        const altitudeMetrics = resolveVehicleAltitudeMetrics(normalizedVehicleState);
+        if (elevationEnabled !== true &&
+                Number.isFinite(altitudeMetrics.relativeMeters)) {
+            return altitudeMetrics.relativeMeters;
+        }
+        if (elevationEnabled === true &&
+                Number.isFinite(altitudeMetrics.visualHomeAmslMeters) &&
+                Number.isFinite(normalizedVehicleState.altitudeRelative)) {
+            return altitudeMetrics.visualHomeAmslMeters + normalizedVehicleState.altitudeRelative;
+        }
+
         if (Number.isFinite(normalizedVehicleState.altitudeAmsl)) {
             return sceneRenderAltitudeMeters(
                 normalizedVehicleState.altitudeAmsl,
@@ -5731,6 +5872,7 @@
             const homeAltitudeAmsl = Number.isFinite(Number(missionData.homeAltitudeAmsl))
                 ? Number(missionData.homeAltitudeAmsl)
                 : 0.0;
+            const visualHomeAltitudeAmsl = missionVisualHomeAltitudeAmsl(missionData);
             const landingPatternsByVisualIndex = new Map();
             if (Array.isArray(missionData.landingPatterns)) {
                 for (const landingPattern of missionData.landingPatterns) {
@@ -5740,7 +5882,34 @@
                     if (!Number.isFinite(Number(landingPattern.visualIndex))) {
                         continue;
                     }
-                    landingPatternsByVisualIndex.set(Number(landingPattern.visualIndex), landingPattern);
+                    const adjustedLandingPattern = Object.assign({}, landingPattern);
+                    if (Number.isFinite(visualHomeAltitudeAmsl) && Number.isFinite(homeAltitudeAmsl)) {
+                        adjustedLandingPattern.finalApproachAltitudeAmsl = resolveMissionLogicalRenderAltitudeAmsl(
+                            Number(landingPattern.finalApproachAltitudeAmsl),
+                            homeAltitudeAmsl,
+                            visualHomeAltitudeAmsl,
+                            "RELATIVE",
+                            Number(landingPattern.finalApproachAltitudeAmsl) - homeAltitudeAmsl,
+                            false
+                        );
+                        adjustedLandingPattern.slopeStartAltitudeAmsl = resolveMissionLogicalRenderAltitudeAmsl(
+                            Number(landingPattern.slopeStartAltitudeAmsl),
+                            homeAltitudeAmsl,
+                            visualHomeAltitudeAmsl,
+                            "RELATIVE",
+                            Number(landingPattern.slopeStartAltitudeAmsl) - homeAltitudeAmsl,
+                            false
+                        );
+                        adjustedLandingPattern.landingAltitudeAmsl = resolveMissionLogicalRenderAltitudeAmsl(
+                            Number(landingPattern.landingAltitudeAmsl),
+                            homeAltitudeAmsl,
+                            visualHomeAltitudeAmsl,
+                            "RELATIVE",
+                            Number(landingPattern.landingAltitudeAmsl) - homeAltitudeAmsl,
+                            false
+                        );
+                    }
+                    landingPatternsByVisualIndex.set(Number(landingPattern.visualIndex), adjustedLandingPattern);
                 }
             }
             const routePointsWorld = [];
@@ -5753,16 +5922,34 @@
 
             for (const waypoint of missionData.waypoints) {
                 const isSyntheticReturnHome = waypoint.syntheticReturnHome === true;
-                const routeRenderAltitudeAmsl = sceneRenderAltitudeMeters((
+                const logicalRouteAltitudeAmsl = (
                     Number.isFinite(Number(waypoint.routeAltitudeAmsl))
                         ? Number(waypoint.routeAltitudeAmsl)
                         : Number(waypoint.altitudeAmsl)
-                ) + altitudeBiasMeters, homeAltitudeAmsl);
-                const displayRenderAltitudeAmsl = sceneRenderAltitudeMeters((
+                ) + altitudeBiasMeters;
+                const logicalDisplayAltitudeAmsl = (
                     Number.isFinite(Number(waypoint.displayAltitudeAmsl))
                         ? Number(waypoint.displayAltitudeAmsl)
                         : Number(waypoint.altitudeAmsl)
-                ) + altitudeBiasMeters, homeAltitudeAmsl);
+                ) + altitudeBiasMeters;
+                const routeLogicalRenderAltitudeAmsl = resolveMissionLogicalRenderAltitudeAmsl(
+                    logicalRouteAltitudeAmsl,
+                    homeAltitudeAmsl,
+                    visualHomeAltitudeAmsl,
+                    waypoint.routeFrameType,
+                    waypoint.routeInputAltitudeMeters,
+                    isSyntheticReturnHome
+                );
+                const displayLogicalRenderAltitudeAmsl = resolveMissionLogicalRenderAltitudeAmsl(
+                    logicalDisplayAltitudeAmsl,
+                    homeAltitudeAmsl,
+                    visualHomeAltitudeAmsl,
+                    waypoint.frameType,
+                    waypoint.inputAltitudeMeters,
+                    isSyntheticReturnHome
+                );
+                const routeRenderAltitudeAmsl = sceneRenderAltitudeMeters(routeLogicalRenderAltitudeAmsl, homeAltitudeAmsl);
+                const displayRenderAltitudeAmsl = sceneRenderAltitudeMeters(displayLogicalRenderAltitudeAmsl, homeAltitudeAmsl);
                 const groundResolution = resolveGroundAltitudeAmsl(waypoint, homeAltitudeAmsl);
                 const groundRenderAltitudeAmsl = groundResolution.groundRenderAltitudeAmsl;
                 const groundLineRenderAltitudeAmsl = groundRenderAltitudeAmsl + GROUND_ATTACH_EPSILON_METERS;
@@ -5797,11 +5984,7 @@
                     markerX: displayMercatorPoint.x,
                     markerY: displayMercatorPoint.y,
                     markerZ: displayMercatorPoint.z,
-                    sourceAltitudeAmsl: (
-                        Number.isFinite(Number(waypoint.routeAltitudeAmsl))
-                            ? Number(waypoint.routeAltitudeAmsl)
-                            : Number(waypoint.altitudeAmsl)
-                    ) + altitudeBiasMeters,
+                    sourceAltitudeAmsl: routeLogicalRenderAltitudeAmsl,
                     renderAltitudeAmsl: routeRenderAltitudeAmsl,
                     displayAltitudeAmsl: displayRenderAltitudeAmsl,
                     groundRenderAltitudeAmsl: groundRenderAltitudeAmsl,
@@ -6024,7 +6207,7 @@
                 if (!pointMeta) {
                     continue;
                 }
-                if (pointMeta && (pointMeta.syntheticReturnHome === true || pointMeta.hideMarker === true)) {
+                if (pointMeta && pointMeta.hideMarker === true) {
                     continue;
                 }
                 waypointVertices.push(
