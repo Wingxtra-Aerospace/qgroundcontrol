@@ -87,6 +87,7 @@
     let vehicleTrailHistories = new Map();
     let latestVehicleTelemetryStates = new Map();
     let vehicleStableRenderStates = new Map();
+    let vehicleMarkerAltitudeCache = new Map();
     let mapDeclutterLayerVisibilityCache = new Map();
     let lastTrailGeometryRefreshMs = 0;
     let lastFrameTimestampMs = 0;
@@ -1062,13 +1063,15 @@
     }
 
     function buildRouteSegmentObject(startLatitude, startLongitude, startAltitudeAmsl, endLatitude, endLongitude, endAltitudeAmsl, homeAltitudeAmsl) {
+        const startRenderAltitudeMeters = sceneRenderAltitudeMeters(startAltitudeAmsl, homeAltitudeAmsl);
+        const endRenderAltitudeMeters = sceneRenderAltitudeMeters(endAltitudeAmsl, homeAltitudeAmsl);
         const startMercator = mapboxgl.MercatorCoordinate.fromLngLat(
             { lng: normalizeLongitude(startLongitude), lat: clampLatitude(startLatitude) },
-            startAltitudeAmsl
+            startRenderAltitudeMeters
         );
         const endMercator = mapboxgl.MercatorCoordinate.fromLngLat(
             { lng: normalizeLongitude(endLongitude), lat: clampLatitude(endLatitude) },
-            endAltitudeAmsl
+            endRenderAltitudeMeters
         );
         if (!startMercator || !endMercator) {
             return null;
@@ -1089,10 +1092,16 @@
             endX: endMercator.x,
             endY: endMercator.y,
             endZ: endMercator.z,
-            startAltitudeAmsl: startAltitudeAmsl,
-            endAltitudeAmsl: endAltitudeAmsl,
-            startGroundAmsl: Number.isFinite(startTerrainAmsl) ? startTerrainAmsl : fallbackHomeAltitude,
-            endGroundAmsl: Number.isFinite(endTerrainAmsl) ? endTerrainAmsl : fallbackHomeAltitude
+            startAltitudeAmsl: startRenderAltitudeMeters,
+            endAltitudeAmsl: endRenderAltitudeMeters,
+            startGroundAmsl: sceneRenderAltitudeMeters(
+                Number.isFinite(startTerrainAmsl) ? startTerrainAmsl : fallbackHomeAltitude,
+                homeAltitudeAmsl
+            ),
+            endGroundAmsl: sceneRenderAltitudeMeters(
+                Number.isFinite(endTerrainAmsl) ? endTerrainAmsl : fallbackHomeAltitude,
+                homeAltitudeAmsl
+            )
         };
     }
 
@@ -1128,8 +1137,8 @@
             return null;
         }
 
-        const startAltitudeAmsl = Number.isFinite(startPointMeta.renderAltitudeAmsl)
-            ? Number(startPointMeta.renderAltitudeAmsl)
+        const startAltitudeAmsl = Number.isFinite(startPointMeta.sourceAltitudeAmsl)
+            ? Number(startPointMeta.sourceAltitudeAmsl)
             : Number(landingPattern.finalApproachAltitudeAmsl);
         const centerLatitude = Number(landingPattern.finalApproachLatitude);
         const centerLongitude = Number(landingPattern.finalApproachLongitude);
@@ -2777,6 +2786,17 @@
         }
     }
 
+    function sceneRenderAltitudeMeters(altitudeAmsl, homeAltitudeAmsl) {
+        if (!Number.isFinite(altitudeAmsl)) {
+            return Number.NaN;
+        }
+        if (elevationEnabled === true) {
+            return altitudeAmsl;
+        }
+        const baselineAmsl = Number.isFinite(homeAltitudeAmsl) ? homeAltitudeAmsl : 0.0;
+        return altitudeAmsl - baselineAmsl;
+    }
+
     function resolveGroundAltitudeAmsl(waypoint, homeAltitudeAmsl) {
         const missionGroundAmsl = Number.isFinite(waypoint.groundAltitudeAmsl)
             ? Number(waypoint.groundAltitudeAmsl)
@@ -2801,9 +2821,9 @@
             logicalGroundAmsl = 0.0;
         }
 
-        const renderedGroundAmsl = Number.isFinite(terrainRenderedAmsl)
+        const renderedGroundAmsl = Number.isFinite(terrainRenderedAmsl) && elevationEnabled === true
             ? terrainRenderedAmsl
-            : logicalGroundAmsl;
+            : sceneRenderAltitudeMeters(logicalGroundAmsl, homeAltitudeAmsl);
 
         return {
             groundAltitudeAmsl: logicalGroundAmsl,
@@ -4380,6 +4400,7 @@
         vehicleTrailHistories.clear();
         latestVehicleTelemetryStates.clear();
         vehicleStableRenderStates.clear();
+        vehicleMarkerAltitudeCache.clear();
         lastTrailGeometryRefreshMs = 0;
         if (missionLayerState) {
             setMissionTrailGeometry([]);
@@ -4392,15 +4413,24 @@
         }
 
         if (Number.isFinite(normalizedVehicleState.altitudeAmsl)) {
-            return normalizedVehicleState.altitudeAmsl;
+            return sceneRenderAltitudeMeters(
+                normalizedVehicleState.altitudeAmsl,
+                normalizedVehicleState.homeAltitudeAmsl
+            );
         }
         if (Number.isFinite(normalizedVehicleState.homeAltitudeAmsl) &&
                 Number.isFinite(normalizedVehicleState.altitudeRelative)) {
-            return normalizedVehicleState.homeAltitudeAmsl + normalizedVehicleState.altitudeRelative;
+            return sceneRenderAltitudeMeters(
+                normalizedVehicleState.homeAltitudeAmsl + normalizedVehicleState.altitudeRelative,
+                normalizedVehicleState.homeAltitudeAmsl
+            );
         }
         if (Number.isFinite(normalizedVehicleState.homeAltitudeAmsl) &&
                 Number.isFinite(normalizedVehicleState.altitudeAboveTerrain)) {
-            return normalizedVehicleState.homeAltitudeAmsl + normalizedVehicleState.altitudeAboveTerrain;
+            return sceneRenderAltitudeMeters(
+                normalizedVehicleState.homeAltitudeAmsl + normalizedVehicleState.altitudeAboveTerrain,
+                normalizedVehicleState.homeAltitudeAmsl
+            );
         }
         if (Number.isFinite(normalizedVehicleState.altitudeRelative)) {
             return normalizedVehicleState.altitudeRelative;
@@ -4416,6 +4446,9 @@
             return 0.0;
         }
 
+        const vehicleId = normalizedVehicleState.id || "active";
+        const cachedState = vehicleMarkerAltitudeCache.get(vehicleId);
+        const nowMs = monotonicNowMs();
         const renderAltitudeAmsl = resolveVehicleRenderAltitudeAmsl(normalizedVehicleState);
         const renderedTerrainAmsl = sampleTerrainAltitudeAmsl(
             normalizedVehicleState.longitude,
@@ -4429,6 +4462,25 @@
         const groundSpeed = Number(normalizedVehicleState.groundSpeed);
         const nearlyStopped = !Number.isFinite(groundSpeed) || groundSpeed <= 1.0;
         const notFlying = normalizedVehicleState.flying !== true;
+
+        if (elevationEnabled !== true) {
+            if (notFlying && nearlyStopped && (!Number.isFinite(telemetryAltitudeAgl) || telemetryAltitudeAgl <= 0.75)) {
+                vehicleMarkerAltitudeCache.set(vehicleId, {
+                    altitudeAboveGround: 0.0,
+                    timestampMs: nowMs
+                });
+                return 0.0;
+            }
+            const flatMapAltitude = Number.isFinite(renderAltitudeAmsl)
+                ? Math.max(0.0, renderAltitudeAmsl)
+                : (Number.isFinite(telemetryAltitudeAgl) ? telemetryAltitudeAgl : 0.0);
+            vehicleMarkerAltitudeCache.set(vehicleId, {
+                altitudeAboveGround: flatMapAltitude,
+                timestampMs: nowMs
+            });
+            return flatMapAltitude;
+        }
+
         const renderedAltitudeAboveSurface =
             Number.isFinite(renderAltitudeAmsl) && Number.isFinite(renderedTerrainAmsl)
                 ? Math.max(0.0, renderAltitudeAmsl - renderedTerrainAmsl)
@@ -4440,12 +4492,38 @@
             const onGroundByTelemetry =
                 !Number.isFinite(telemetryAltitudeAgl) || telemetryAltitudeAgl <= 0.75;
             if (onGroundByRenderedSurface || onGroundByTelemetry) {
+                vehicleMarkerAltitudeCache.set(vehicleId, {
+                    altitudeAboveGround: 0.0,
+                    timestampMs: nowMs
+                });
                 return 0.0;
             }
         }
 
         if (Number.isFinite(renderedAltitudeAboveSurface)) {
-            return renderedAltitudeAboveSurface;
+            let clampedAltitude = renderedAltitudeAboveSurface;
+            if (normalizedVehicleState.flying === true &&
+                    cachedState &&
+                    Number.isFinite(cachedState.altitudeAboveGround)) {
+                const elapsedMs = Number.isFinite(cachedState.timestampMs)
+                    ? Math.max(1.0, nowMs - cachedState.timestampMs)
+                    : 180.0;
+                const maxStepMeters = Math.max(1.0, (elapsedMs / 1000.0) * 10.0);
+                const deltaMeters = clampedAltitude - cachedState.altitudeAboveGround;
+                if (Number.isFinite(deltaMeters) && Math.abs(deltaMeters) > maxStepMeters) {
+                    clampedAltitude =
+                        cachedState.altitudeAboveGround + (Math.sign(deltaMeters) * maxStepMeters);
+                }
+            }
+            vehicleMarkerAltitudeCache.set(vehicleId, {
+                altitudeAboveGround: clampedAltitude,
+                timestampMs: nowMs
+            });
+            return clampedAltitude;
+        }
+
+        if (cachedState && Number.isFinite(cachedState.altitudeAboveGround)) {
+            return cachedState.altitudeAboveGround;
         }
 
         return Number.isFinite(telemetryAltitudeAgl)
@@ -4752,6 +4830,11 @@
         for (const stableVehicleId of Array.from(vehicleStableRenderStates.keys())) {
             if (!activeIds.has(stableVehicleId)) {
                 vehicleStableRenderStates.delete(stableVehicleId);
+            }
+        }
+        for (const altitudeVehicleId of Array.from(vehicleMarkerAltitudeCache.keys())) {
+            if (!activeIds.has(altitudeVehicleId)) {
+                vehicleMarkerAltitudeCache.delete(altitudeVehicleId);
             }
         }
 
@@ -5669,16 +5752,16 @@
 
             for (const waypoint of missionData.waypoints) {
                 const isSyntheticReturnHome = waypoint.syntheticReturnHome === true;
-                const routeRenderAltitudeAmsl = (
+                const routeRenderAltitudeAmsl = sceneRenderAltitudeMeters((
                     Number.isFinite(Number(waypoint.routeAltitudeAmsl))
                         ? Number(waypoint.routeAltitudeAmsl)
                         : Number(waypoint.altitudeAmsl)
-                ) + altitudeBiasMeters;
-                const displayRenderAltitudeAmsl = (
+                ) + altitudeBiasMeters, homeAltitudeAmsl);
+                const displayRenderAltitudeAmsl = sceneRenderAltitudeMeters((
                     Number.isFinite(Number(waypoint.displayAltitudeAmsl))
                         ? Number(waypoint.displayAltitudeAmsl)
                         : Number(waypoint.altitudeAmsl)
-                ) + altitudeBiasMeters;
+                ) + altitudeBiasMeters, homeAltitudeAmsl);
                 const groundResolution = resolveGroundAltitudeAmsl(waypoint, homeAltitudeAmsl);
                 const groundRenderAltitudeAmsl = groundResolution.groundRenderAltitudeAmsl;
                 const groundLineRenderAltitudeAmsl = groundRenderAltitudeAmsl + GROUND_ATTACH_EPSILON_METERS;
@@ -5713,6 +5796,11 @@
                     markerX: displayMercatorPoint.x,
                     markerY: displayMercatorPoint.y,
                     markerZ: displayMercatorPoint.z,
+                    sourceAltitudeAmsl: (
+                        Number.isFinite(Number(waypoint.routeAltitudeAmsl))
+                            ? Number(waypoint.routeAltitudeAmsl)
+                            : Number(waypoint.altitudeAmsl)
+                    ) + altitudeBiasMeters,
                     renderAltitudeAmsl: routeRenderAltitudeAmsl,
                     displayAltitudeAmsl: displayRenderAltitudeAmsl,
                     groundRenderAltitudeAmsl: groundRenderAltitudeAmsl,
