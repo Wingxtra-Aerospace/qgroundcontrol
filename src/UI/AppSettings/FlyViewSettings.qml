@@ -46,6 +46,7 @@ SettingsPage {
     property Fact   _viewer3DTrailThicknessScale:           _viewer3DSettings.trailThicknessScale
     property Fact   _viewer3DMissionColorIntensity:         _viewer3DSettings.missionColorIntensity
     property Fact   _viewer3DQualityMode:                   _viewer3DSettings.qualityMode
+    property Fact   _viewer3DBaseStyleMode:                 _viewer3DSettings.baseStyleMode
 
     QGCFileDialogController { id: fileController }
 
@@ -281,6 +282,14 @@ SettingsPage {
                 fact:               _viewer3DQualityMode
                 enabled:            _viewer3DEnabled.rawValue
                 visible:            _viewer3DQualityMode.visible
+            }
+
+            LabelledFactComboBox {
+                Layout.fillWidth:   true
+                label:              qsTr("Base Map Style")
+                fact:               _viewer3DBaseStyleMode
+                enabled:            _viewer3DEnabled.rawValue
+                visible:            _viewer3DBaseStyleMode.visible
             }
 
             LabelledFactTextField {

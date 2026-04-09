@@ -46,6 +46,7 @@
     let streamingConfig = {
         token: "",
         qualityMode: 1,
+        baseStyleMode: 0,
         vehicleIconScale: 1.0,
         trailThicknessScale: 1.0,
         missionColorIntensity: 1.0
@@ -64,6 +65,7 @@
     let declutterEnabled = false;
     let vehicleTelemetryOverlayEnabled = false;
     let buildingsEnabled = true;
+    let elevationEnabled = true;
     let defaultMapViewState = {
         latitude: 0.0,
         longitude: 0.0,
@@ -117,9 +119,10 @@
     const MAX_MAP_ZOOM = 20.0;
     const DEFAULT_PITCH_DEGREES = 65.0;
     const DEFAULT_BEARING_DEGREES = 0.0;
-    const DEFAULT_STYLE_URL = "mapbox://styles/mapbox/standard-satellite?optimize=true";
-    const BALANCED_STYLE_URL = "mapbox://styles/mapbox/satellite-v9?optimize=true";
-    const PERFORMANCE_STYLE_URL = "mapbox://styles/mapbox/dark-v11?optimize=true";
+    const HYBRID_STYLE_URL = "mapbox://styles/mapbox/standard-satellite?optimize=true";
+    const SATELLITE_STYLE_URL = "mapbox://styles/mapbox/satellite-v9?optimize=true";
+    const DARK_STYLE_URL = "mapbox://styles/mapbox/dark-v11?optimize=true";
+    const OUTDOORS_STYLE_URL = "mapbox://styles/mapbox/outdoors-v12?optimize=true";
     const WHEEL_ZOOM_RATE = 1 / 2350;
     const TRACKPAD_ZOOM_RATE = 1 / 440;
     const CUSTOM_WHEEL_ZOOM_RATE = 1 / 900;
@@ -169,6 +172,12 @@
     const QUALITY_MODE_PERFORMANCE = 0;
     const QUALITY_MODE_BALANCED = 1;
     const QUALITY_MODE_QUALITY = 2;
+    const BASE_STYLE_MODE_AUTOMATIC = 0;
+    const BASE_STYLE_MODE_DARK = 1;
+    const BASE_STYLE_MODE_SATELLITE = 2;
+    const BASE_STYLE_MODE_HYBRID = 3;
+    const BASE_STYLE_MODE_OUTDOORS = 4;
+    const TERRAIN_SOURCE_ID = "mapbox-dem";
     const MISSING_TOKEN_MESSAGE = "Mapbox token is required for streamed 3D mode.";
     const DEFAULT_VEHICLE_ICON_SOURCE = "/qmlimages/vehicleArrowOpaque.svg";
     const DEFAULT_VEHICLE_ICON_COLOR = "#FFFFFF";
@@ -1375,17 +1384,49 @@
     function baseStyleUrlForQualityMode(qualityMode) {
         switch (normalizeQualityMode(qualityMode)) {
         case QUALITY_MODE_PERFORMANCE:
-            return PERFORMANCE_STYLE_URL;
+            return DARK_STYLE_URL;
         case QUALITY_MODE_BALANCED:
-            return BALANCED_STYLE_URL;
+            return SATELLITE_STYLE_URL;
         case QUALITY_MODE_QUALITY:
         default:
-            return DEFAULT_STYLE_URL;
+            return HYBRID_STYLE_URL;
+        }
+    }
+
+    function normalizeBaseStyleMode(baseStyleMode) {
+        switch (Math.round(Number(baseStyleMode))) {
+        case BASE_STYLE_MODE_DARK:
+        case BASE_STYLE_MODE_SATELLITE:
+        case BASE_STYLE_MODE_HYBRID:
+        case BASE_STYLE_MODE_OUTDOORS:
+            return Math.round(Number(baseStyleMode));
+        case BASE_STYLE_MODE_AUTOMATIC:
+        default:
+            return BASE_STYLE_MODE_AUTOMATIC;
+        }
+    }
+
+    function baseStyleUrlForModeAndQuality(baseStyleMode, qualityMode) {
+        switch (normalizeBaseStyleMode(baseStyleMode)) {
+        case BASE_STYLE_MODE_DARK:
+            return DARK_STYLE_URL;
+        case BASE_STYLE_MODE_SATELLITE:
+            return SATELLITE_STYLE_URL;
+        case BASE_STYLE_MODE_HYBRID:
+            return HYBRID_STYLE_URL;
+        case BASE_STYLE_MODE_OUTDOORS:
+            return OUTDOORS_STYLE_URL;
+        case BASE_STYLE_MODE_AUTOMATIC:
+        default:
+            return baseStyleUrlForQualityMode(qualityMode);
         }
     }
 
     function currentBaseStyleUrl() {
-        return baseStyleUrlForQualityMode(streamingConfig ? streamingConfig.qualityMode : QUALITY_MODE_BALANCED);
+        return baseStyleUrlForModeAndQuality(
+            streamingConfig ? streamingConfig.baseStyleMode : BASE_STYLE_MODE_AUTOMATIC,
+            streamingConfig ? streamingConfig.qualityMode : QUALITY_MODE_BALANCED
+        );
     }
 
     function mapFadeDurationForQualityMode(qualityMode) {
@@ -1662,6 +1703,7 @@
             ? String(config.token).trim()
             : "";
         const qualityMode = normalizeQualityMode(config ? config.qualityMode : QUALITY_MODE_BALANCED);
+        const baseStyleMode = normalizeBaseStyleMode(config ? config.baseStyleMode : BASE_STYLE_MODE_AUTOMATIC);
         const vehicleIconScale = clampRatio(
             config ? config.vehicleIconScale : Number.NaN,
             1.0,
@@ -1684,6 +1726,7 @@
         return {
             token: tokenValue,
             qualityMode: qualityMode,
+            baseStyleMode: baseStyleMode,
             vehicleIconScale: vehicleIconScale,
             trailThicknessScale: trailThicknessScale,
             missionColorIntensity: missionColorIntensity
@@ -3201,6 +3244,8 @@
             Math.abs(Number(normalizedConfig.missionColorIntensity) - Number(previousConfig.missionColorIntensity)) > 1e-4;
         const qualityModeChanged =
             normalizeQualityMode(normalizedConfig.qualityMode) !== normalizeQualityMode(previousConfig.qualityMode);
+        const baseStyleModeChanged =
+            normalizeBaseStyleMode(normalizedConfig.baseStyleMode) !== normalizeBaseStyleMode(previousConfig.baseStyleMode);
 
         streamingConfig = normalizedConfig;
 
@@ -3224,7 +3269,7 @@
             }
         }
 
-        if (qualityModeChanged) {
+        if (qualityModeChanged || baseStyleModeChanged) {
             rebuildMapForQualityProfileChange();
             return;
         }
@@ -3774,14 +3819,40 @@
         maybeCreateMapIfReady();
     }
 
-    function installMapboxTerrainAndBuildings() {
+    function applyElevationState(force) {
         if (!map || !mapLoaded) {
-            return;
+            return false;
+        }
+
+        if (elevationEnabled !== true) {
+            if (force !== true && appliedTerrainProfileKey === "") {
+                return false;
+            }
+
+            try {
+                if (typeof map.setTerrain === "function") {
+                    map.setTerrain(null);
+                }
+            } catch (terrainDisableError) {
+                console.warn("terrain disable skipped:", terrainDisableError);
+            }
+
+            if (map.getSource(TERRAIN_SOURCE_ID)) {
+                try {
+                    map.removeSource(TERRAIN_SOURCE_ID);
+                } catch (terrainSourceRemoveError) {
+                    console.warn("terrain source removal skipped:", terrainSourceRemoveError);
+                }
+            }
+
+            appliedTerrainProfileKey = "";
+            requestSceneRepaint();
+            return true;
         }
 
         const terrainProfile = currentTerrainProfile();
         const desiredTerrainProfileKey = terrainProfileKey(terrainProfile);
-        if (map.getSource("mapbox-dem") && appliedTerrainProfileKey !== "" &&
+        if (map.getSource(TERRAIN_SOURCE_ID) && appliedTerrainProfileKey !== "" &&
                 appliedTerrainProfileKey !== desiredTerrainProfileKey) {
             try {
                 if (typeof map.setTerrain === "function") {
@@ -3791,14 +3862,14 @@
                 console.warn("terrain disable skipped:", terrainDisableError);
             }
             try {
-                map.removeSource("mapbox-dem");
+                map.removeSource(TERRAIN_SOURCE_ID);
             } catch (terrainSourceRemoveError) {
                 console.warn("terrain source refresh skipped:", terrainSourceRemoveError);
             }
         }
 
-        if (!map.getSource("mapbox-dem")) {
-            map.addSource("mapbox-dem", {
+        if (!map.getSource(TERRAIN_SOURCE_ID)) {
+            map.addSource(TERRAIN_SOURCE_ID, {
                 type: "raster-dem",
                 url: "mapbox://mapbox.mapbox-terrain-dem-v1",
                 tileSize: terrainProfile.tileSize,
@@ -3807,10 +3878,20 @@
         }
 
         map.setTerrain({
-            source: "mapbox-dem",
+            source: TERRAIN_SOURCE_ID,
             exaggeration: TERRAIN_EXAGGERATION
         });
         appliedTerrainProfileKey = desiredTerrainProfileKey;
+        requestSceneRepaint();
+        return true;
+    }
+
+    function installMapboxTerrainAndBuildings() {
+        if (!map || !mapLoaded) {
+            return;
+        }
+
+        applyElevationState(true);
 
         if (map.getLayer("qgc-3d-building-edge-accent")) {
             map.removeLayer("qgc-3d-building-edge-accent");
@@ -4780,6 +4861,12 @@
     function setBuildingsEnabled(enabled) {
         buildingsEnabled = (enabled === true);
         applyBuildingVisibility(true);
+        return true;
+    }
+
+    function setElevationEnabled(enabled) {
+        elevationEnabled = (enabled === true);
+        applyElevationState(true);
         return true;
     }
 
@@ -6535,6 +6622,10 @@
 
     window.__qgcSetBuildingsEnabled = function (enabled) {
         return setBuildingsEnabled(enabled);
+    };
+
+    window.__qgcSetElevationEnabled = function (enabled) {
+        return setElevationEnabled(enabled);
     };
 
     window.__qgcClearVehicleState = function () {

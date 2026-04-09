@@ -575,6 +575,26 @@ Item {
 
             QGCButton {
                 Layout.fillWidth:   true
+                visible:            isViewer3DOpen &&
+                                    mapControl3D &&
+                                    ((typeof mapControl3D.toggleElevation === "function") || (typeof mapControl3D.setElevationEnabled === "function"))
+                text:               (mapControl3D && mapControl3D.elevationEnabled === true)
+                                    ? qsTr("Elevation On")
+                                    : qsTr("Elevation Off")
+                onClicked: {
+                    if (mapControl3D) {
+                        if (typeof mapControl3D.toggleElevation === "function") {
+                            mapControl3D.toggleElevation()
+                        } else if (typeof mapControl3D.setElevationEnabled === "function") {
+                            mapControl3D.setElevationEnabled(!(mapControl3D.elevationEnabled === true))
+                        }
+                    }
+                    dismissViewControlsPopup()
+                }
+            }
+
+            QGCButton {
+                Layout.fillWidth:   true
                 text:               _showCameraControls ? qsTr("Camera Controls On") : qsTr("Camera Controls Off")
                 onClicked: {
                     _showCameraControls = !_showCameraControls

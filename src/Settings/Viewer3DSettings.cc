@@ -23,5 +23,6 @@ DECLARE_SETTINGSFACT(Viewer3DSettings, vehicleIconScale)
 DECLARE_SETTINGSFACT(Viewer3DSettings, trailThicknessScale)
 DECLARE_SETTINGSFACT(Viewer3DSettings, missionColorIntensity)
 DECLARE_SETTINGSFACT(Viewer3DSettings, qualityMode)
+DECLARE_SETTINGSFACT(Viewer3DSettings, baseStyleMode)
 
 

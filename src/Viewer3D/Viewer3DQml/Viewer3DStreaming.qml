@@ -19,6 +19,7 @@ Item {
     property var _trailThicknessScaleFact: _viewer3DSettings ? _viewer3DSettings.trailThicknessScale : null
     property var _missionColorIntensityFact: _viewer3DSettings ? _viewer3DSettings.missionColorIntensity : null
     property var _qualityModeFact: _viewer3DSettings ? _viewer3DSettings.qualityMode : null
+    property var _baseStyleModeFact: _viewer3DSettings ? _viewer3DSettings.baseStyleMode : null
     property var _missionVisualItems: missionController ? missionController.visualItems : null
     property var _multiVehicleManager: QGroundControl.multiVehicleManager
     property var _vehiclesModel: _multiVehicleManager ? _multiVehicleManager.vehicles : null
@@ -35,6 +36,7 @@ Item {
     property bool declutterEnabled: false
     property bool vehicleTelemetryOverlayEnabled: false
     property bool buildingsEnabled: true
+    property bool elevationEnabled: true
     property var _vehicleIconColorPalette: [
         "#F96442", // warm red-orange
         "#3CC1FE", // sky blue
@@ -113,6 +115,7 @@ Item {
         const config = {
             token: _stringValue(_streamingMapTokenFact ? _streamingMapTokenFact.rawValue : ""),
             qualityMode: _numberValue(_qualityModeFact ? _qualityModeFact.rawValue : 1, 1),
+            baseStyleMode: _numberValue(_baseStyleModeFact ? _baseStyleModeFact.rawValue : 0, 0),
             vehicleIconScale: _numberValue(_vehicleIconScaleFact ? _vehicleIconScaleFact.rawValue : 1, 1),
             trailThicknessScale: _numberValue(_trailThicknessScaleFact ? _trailThicknessScaleFact.rawValue : 1, 1),
             missionColorIntensity: _numberValue(_missionColorIntensityFact ? _missionColorIntensityFact.rawValue : 1, 1)
@@ -1028,12 +1031,26 @@ Item {
         webView.runJavaScript(script);
     }
 
+    function _pushElevationStateToPage() {
+        if (!webView || webView.loading) {
+            return;
+        }
+
+        const enabledState = elevationEnabled === true;
+        const script =
+            "if (typeof window.__qgcSetElevationEnabled === 'function') {" +
+            "window.__qgcSetElevationEnabled(" + (enabledState ? "true" : "false") + ");" +
+            "}";
+        webView.runJavaScript(script);
+    }
+
     function _pushViewControlStateToPage() {
         _pushFollowStateToPage();
         _pushAutoPanStateToPage();
         _pushDeclutterStateToPage();
         _pushVehicleTelemetryOverlayStateToPage();
         _pushBuildingsStateToPage();
+        _pushElevationStateToPage();
     }
 
     function _scheduleMissionSync() {
@@ -1172,6 +1189,11 @@ Item {
         return true;
     }
 
+    function setElevationEnabled(enabled) {
+        elevationEnabled = (enabled === true);
+        return true;
+    }
+
     function centerOnActiveVehicle() {
         _centerMapOnActiveVehicle();
         return true;
@@ -1303,6 +1325,10 @@ Item {
         _pushBuildingsStateToPage();
     }
 
+    onElevationEnabledChanged: {
+        _pushElevationStateToPage();
+    }
+
     Timer {
         id: mapViewStatePollTimer
         interval: root._mapViewStatePollIntervalMs()
@@ -1387,6 +1413,19 @@ Item {
 
     Connections {
         target: root._qualityModeFact
+        ignoreUnknownSignals: true
+
+        function onRawValueChanged() {
+            root._pushStreamingConfigToPage();
+        }
+
+        function onValueChanged() {
+            root._pushStreamingConfigToPage();
+        }
+    }
+
+    Connections {
+        target: root._baseStyleModeFact
         ignoreUnknownSignals: true
 
         function onRawValueChanged() {

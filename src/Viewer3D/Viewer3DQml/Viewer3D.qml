@@ -31,7 +31,9 @@ Item {
     property bool declutterEnabled: false
     property bool vehicleTelemetryOverlayEnabled: false
     property bool buildingsEnabled: true
+    property bool elevationEnabled: true
     property bool _restoringPersistedBuildingsEnabled: false
+    property bool _restoringPersistedElevationEnabled: false
     property var _activeVehicle: QGroundControl.multiVehicleManager.activeVehicle
     property bool canCenterVehicle: !!(_activeVehicle && _activeVehicle.coordinate && _activeVehicle.coordinate.isValid)
 
@@ -169,6 +171,20 @@ Item {
         return false
     }
 
+    function _pushElevationEnabledToStreaming3D() {
+        if (_streaming3DEnabled !== true) {
+            return false
+        }
+
+        if (streaming3DLoader.status === Loader.Ready &&
+                streaming3DLoader.item &&
+                typeof streaming3DLoader.item.setElevationEnabled === "function") {
+            return streaming3DLoader.item.setElevationEnabled(elevationEnabled)
+        }
+
+        return false
+    }
+
     function setFollowingMode() {
         _manualPanMode = "auto"
         if (_flyViewSettings && _flyViewSettings.keepMapCenteredOnVehicle) {
@@ -251,10 +267,26 @@ Item {
         _pushBuildingsEnabledToStreaming3D()
     }
 
+    function toggleElevation() {
+        elevationEnabled = !elevationEnabled
+        _pushElevationEnabledToStreaming3D()
+    }
+
+    function setElevationEnabled(enabled) {
+        elevationEnabled = (enabled === true)
+        _pushElevationEnabledToStreaming3D()
+    }
+
     function _restorePersistedBuildingsEnabled() {
         _restoringPersistedBuildingsEnabled = true
         buildingsEnabled = QGroundControl.loadBoolGlobalSetting("FlyView/ViewControls/BuildingsEnabled", true)
         _restoringPersistedBuildingsEnabled = false
+    }
+
+    function _restorePersistedElevationEnabled() {
+        _restoringPersistedElevationEnabled = true
+        elevationEnabled = QGroundControl.loadBoolGlobalSetting("FlyView/ViewControls/ElevationEnabled", true)
+        _restoringPersistedElevationEnabled = false
     }
 
     function centerOnActiveVehicle() {
@@ -498,9 +530,17 @@ Item {
         _pushBuildingsEnabledToStreaming3D()
     }
 
+    onElevationEnabledChanged: {
+        if (!_restoringPersistedElevationEnabled) {
+            QGroundControl.saveBoolGlobalSetting("FlyView/ViewControls/ElevationEnabled", elevationEnabled === true)
+        }
+        _pushElevationEnabledToStreaming3D()
+    }
+
     Component.onCompleted: {
         // Match 2D behavior: default to manual overview mode on startup.
         _restorePersistedBuildingsEnabled()
+        _restorePersistedElevationEnabled()
         showOverview()
         _prewarmStreaming3D()
     }
@@ -526,6 +566,7 @@ Item {
                 _pushDeclutterStateToStreaming3D()
                 _pushVehicleTelemetryOverlayToStreaming3D()
                 _pushBuildingsEnabledToStreaming3D()
+                _pushElevationEnabledToStreaming3D()
                 if (isOpen && _streamingNeedsMapSyncOnOpen && _sync2DMapToStreaming3D()) {
                     _streamingNeedsMapSyncOnOpen = false
                 }

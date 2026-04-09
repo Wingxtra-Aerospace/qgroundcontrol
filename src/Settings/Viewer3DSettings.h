@@ -28,4 +28,5 @@ public:
     DEFINE_SETTINGFACT(trailThicknessScale)
     DEFINE_SETTINGFACT(missionColorIntensity)
     DEFINE_SETTINGFACT(qualityMode)
+    DEFINE_SETTINGFACT(baseStyleMode)
 };

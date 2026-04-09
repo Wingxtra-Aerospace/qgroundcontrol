@@ -46,6 +46,14 @@
     "enumStrings":      "Performance,Balanced,Quality",
     "enumValues":       "0,1,2",
     "default":          1
+},
+{
+    "name":             "baseStyleMode",
+    "shortDesc":        "Base map style for streamed 3D view.",
+    "type":             "uint32",
+    "enumStrings":      "Automatic,Dark,Satellite,Hybrid,Outdoors",
+    "enumValues":       "0,1,2,3,4",
+    "default":          0
 }
 ]
 }
