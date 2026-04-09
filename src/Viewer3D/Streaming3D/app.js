@@ -2562,6 +2562,12 @@
         const altitudeAmsl = Number(
             rawWaypoint.altitudeAmsl !== undefined ? rawWaypoint.altitudeAmsl : rawWaypoint.altitudeAMSL_m
         );
+        const routeAltitudeAmsl = Number(
+            rawWaypoint.routeAltitudeAmsl !== undefined ? rawWaypoint.routeAltitudeAmsl : altitudeAmsl
+        );
+        const displayAltitudeAmsl = Number(
+            rawWaypoint.displayAltitudeAmsl !== undefined ? rawWaypoint.displayAltitudeAmsl : altitudeAmsl
+        );
         const rawGroundAltitudeAmsl = Number(
             rawWaypoint.groundAltitudeAmsl !== undefined ? rawWaypoint.groundAltitudeAmsl : rawWaypoint.groundAMSL_m
         );
@@ -2589,11 +2595,14 @@
             frameType: frameType,
             validTerrain: rawWaypoint.validTerrain === true,
             syntheticReturnHome: rawWaypoint.syntheticReturnHome === true,
+            landCommand: rawWaypoint.landCommand === true,
             suppressVerticalLine: rawWaypoint.suppressVerticalLine === true,
             latitude: clampLatitude(latitude),
             longitude: normalizeLongitude(longitude),
             inputAltitudeMeters: Number.isFinite(inputAltitudeMeters) ? inputAltitudeMeters : Number.NaN,
             altitudeAmsl: altitudeAmsl,
+            routeAltitudeAmsl: Number.isFinite(routeAltitudeAmsl) ? routeAltitudeAmsl : altitudeAmsl,
+            displayAltitudeAmsl: Number.isFinite(displayAltitudeAmsl) ? displayAltitudeAmsl : altitudeAmsl,
             groundAltitudeAmsl: groundAltitudeAmsl
         };
     }
@@ -2804,32 +2813,35 @@
     }
 
     function resolveWaypointRelativeAltitudeMeters(waypoint, homeAltitudeAmsl) {
+        const displayAltitudeAmsl = Number.isFinite(waypoint.displayAltitudeAmsl)
+            ? waypoint.displayAltitudeAmsl
+            : waypoint.altitudeAmsl;
         if (waypoint && waypoint.frameType === "AGL") {
             if (Number.isFinite(waypoint.inputAltitudeMeters)) {
                 return waypoint.inputAltitudeMeters;
             }
-            if (Number.isFinite(waypoint.altitudeAmsl) && Number.isFinite(waypoint.groundAltitudeAmsl)) {
-                return waypoint.altitudeAmsl - waypoint.groundAltitudeAmsl;
+            if (Number.isFinite(displayAltitudeAmsl) && Number.isFinite(waypoint.groundAltitudeAmsl)) {
+                return displayAltitudeAmsl - waypoint.groundAltitudeAmsl;
             }
         }
         if (waypoint && waypoint.frameType === "RELATIVE") {
             if (Number.isFinite(waypoint.inputAltitudeMeters)) {
                 return waypoint.inputAltitudeMeters;
             }
-            if (Number.isFinite(waypoint.altitudeAmsl) && Number.isFinite(homeAltitudeAmsl)) {
-                return waypoint.altitudeAmsl - homeAltitudeAmsl;
+            if (Number.isFinite(displayAltitudeAmsl) && Number.isFinite(homeAltitudeAmsl)) {
+                return displayAltitudeAmsl - homeAltitudeAmsl;
             }
         }
         if (waypoint && waypoint.frameType === "AMSL") {
-            if (Number.isFinite(waypoint.altitudeAmsl)) {
-                return waypoint.altitudeAmsl;
+            if (Number.isFinite(displayAltitudeAmsl)) {
+                return displayAltitudeAmsl;
             }
             if (Number.isFinite(waypoint.inputAltitudeMeters)) {
                 return waypoint.inputAltitudeMeters;
             }
         }
-        if (Number.isFinite(waypoint.altitudeAmsl)) {
-            return waypoint.altitudeAmsl;
+        if (Number.isFinite(displayAltitudeAmsl)) {
+            return displayAltitudeAmsl;
         }
         if (Number.isFinite(waypoint.inputAltitudeMeters)) {
             return waypoint.inputAltitudeMeters;
@@ -4410,14 +4422,34 @@
             normalizedVehicleState.latitude,
             true
         );
+        const altitudeMetrics = resolveVehicleAltitudeMetrics(normalizedVehicleState);
+        const telemetryAltitudeAgl = Number.isFinite(altitudeMetrics.aglMeters)
+            ? Math.max(0.0, altitudeMetrics.aglMeters)
+            : Number.NaN;
+        const groundSpeed = Number(normalizedVehicleState.groundSpeed);
+        const nearlyStopped = !Number.isFinite(groundSpeed) || groundSpeed <= 1.0;
+        const notFlying = normalizedVehicleState.flying !== true;
+        const renderedAltitudeAboveSurface =
+            Number.isFinite(renderAltitudeAmsl) && Number.isFinite(renderedTerrainAmsl)
+                ? Math.max(0.0, renderAltitudeAmsl - renderedTerrainAmsl)
+                : Number.NaN;
 
-        if (Number.isFinite(renderAltitudeAmsl) && Number.isFinite(renderedTerrainAmsl)) {
-            return Math.max(0.0, renderAltitudeAmsl - renderedTerrainAmsl);
+        if (notFlying && nearlyStopped) {
+            const onGroundByRenderedSurface =
+                Number.isFinite(renderedAltitudeAboveSurface) && renderedAltitudeAboveSurface <= 0.75;
+            const onGroundByTelemetry =
+                !Number.isFinite(telemetryAltitudeAgl) || telemetryAltitudeAgl <= 0.75;
+            if (onGroundByRenderedSurface || onGroundByTelemetry) {
+                return 0.0;
+            }
         }
 
-        const telemetryAltitudeAgl = resolveVehicleAltitudeAboveGround(normalizedVehicleState);
+        if (Number.isFinite(renderedAltitudeAboveSurface)) {
+            return renderedAltitudeAboveSurface;
+        }
+
         return Number.isFinite(telemetryAltitudeAgl)
-            ? Math.max(0.0, telemetryAltitudeAgl)
+            ? telemetryAltitudeAgl
             : 0.0;
     }
 
@@ -5637,50 +5669,71 @@
 
             for (const waypoint of missionData.waypoints) {
                 const isSyntheticReturnHome = waypoint.syntheticReturnHome === true;
-                const renderAltitudeAmsl = waypoint.altitudeAmsl + altitudeBiasMeters;
+                const routeRenderAltitudeAmsl = (
+                    Number.isFinite(Number(waypoint.routeAltitudeAmsl))
+                        ? Number(waypoint.routeAltitudeAmsl)
+                        : Number(waypoint.altitudeAmsl)
+                ) + altitudeBiasMeters;
+                const displayRenderAltitudeAmsl = (
+                    Number.isFinite(Number(waypoint.displayAltitudeAmsl))
+                        ? Number(waypoint.displayAltitudeAmsl)
+                        : Number(waypoint.altitudeAmsl)
+                ) + altitudeBiasMeters;
                 const groundResolution = resolveGroundAltitudeAmsl(waypoint, homeAltitudeAmsl);
                 const groundRenderAltitudeAmsl = groundResolution.groundRenderAltitudeAmsl;
                 const groundLineRenderAltitudeAmsl = groundRenderAltitudeAmsl + GROUND_ATTACH_EPSILON_METERS;
-                const mercatorPoint = mapboxgl.MercatorCoordinate.fromLngLat(
+                const routeMercatorPoint = mapboxgl.MercatorCoordinate.fromLngLat(
                     { lng: waypoint.longitude, lat: waypoint.latitude },
-                    renderAltitudeAmsl
+                    routeRenderAltitudeAmsl
+                );
+                const displayMercatorPoint = mapboxgl.MercatorCoordinate.fromLngLat(
+                    { lng: waypoint.longitude, lat: waypoint.latitude },
+                    displayRenderAltitudeAmsl
                 );
                 const groundPoint = mapboxgl.MercatorCoordinate.fromLngLat(
                     { lng: waypoint.longitude, lat: waypoint.latitude },
                     groundLineRenderAltitudeAmsl
                 );
-                if (!mercatorPoint || !groundPoint) {
+                if (!routeMercatorPoint || !displayMercatorPoint || !groundPoint) {
                     continue;
                 }
 
                 routePointsWorld.push({
-                    x: mercatorPoint.x,
-                    y: mercatorPoint.y,
-                    z: mercatorPoint.z
+                    x: routeMercatorPoint.x,
+                    y: routeMercatorPoint.y,
+                    z: routeMercatorPoint.z
                 });
                 routePointsMeta.push({
                     visualIndex: Number.isFinite(Number(waypoint.visualIndex)) ? Number(waypoint.visualIndex) : -1,
                     latitude: waypoint.latitude,
                     longitude: waypoint.longitude,
-                    x: mercatorPoint.x,
-                    y: mercatorPoint.y,
-                    z: mercatorPoint.z,
-                    renderAltitudeAmsl: renderAltitudeAmsl,
+                    x: routeMercatorPoint.x,
+                    y: routeMercatorPoint.y,
+                    z: routeMercatorPoint.z,
+                    markerX: displayMercatorPoint.x,
+                    markerY: displayMercatorPoint.y,
+                    markerZ: displayMercatorPoint.z,
+                    renderAltitudeAmsl: routeRenderAltitudeAmsl,
+                    displayAltitudeAmsl: displayRenderAltitudeAmsl,
                     groundRenderAltitudeAmsl: groundRenderAltitudeAmsl,
                     syntheticReturnHome: isSyntheticReturnHome,
+                    landCommand: waypoint.landCommand === true,
                     suppressVerticalLine: waypoint.suppressVerticalLine === true
                 });
 
                 if (waypoint.suppressVerticalLine !== true) {
+                    const verticalTopPoint = (waypoint.landCommand === true)
+                        ? routeMercatorPoint
+                        : displayMercatorPoint;
                     if (groundResolution.validTerrain) {
                         const targetSegments = isSyntheticReturnHome ? verticalDashedSegments : verticalSegments;
                         targetSegments.push({
                             sx: groundPoint.x,
                             sy: groundPoint.y,
                             sz: groundPoint.z,
-                            ex: mercatorPoint.x,
-                            ey: mercatorPoint.y,
-                            ez: mercatorPoint.z,
+                            ex: verticalTopPoint.x,
+                            ey: verticalTopPoint.y,
+                            ez: verticalTopPoint.z,
                             latitude: waypoint.latitude
                         });
                     } else {
@@ -5689,9 +5742,9 @@
                             sx: groundPoint.x,
                             sy: groundPoint.y,
                             sz: groundPoint.z,
-                            ex: mercatorPoint.x,
-                            ey: mercatorPoint.y,
-                            ez: mercatorPoint.z,
+                            ex: verticalTopPoint.x,
+                            ey: verticalTopPoint.y,
+                            ez: verticalTopPoint.z,
                             latitude: waypoint.latitude
                         });
                     }
@@ -5702,7 +5755,7 @@
                         debugLabels.push({
                             longitude: waypoint.longitude,
                             latitude: waypoint.latitude,
-                            altitudeAboveGround: Math.max(0.0, renderAltitudeAmsl - groundRenderAltitudeAmsl),
+                            altitudeAboveGround: Math.max(0.0, displayRenderAltitudeAmsl - groundRenderAltitudeAmsl),
                             text: missionDebugText(waypoint, homeAltitudeAmsl)
                         });
                     }
@@ -5877,12 +5930,18 @@
             );
 
             for (let pointIndex = 0; pointIndex < routePointsLocal.length; pointIndex++) {
-                const point = routePointsLocal[pointIndex];
                 const pointMeta = routePointsMeta[pointIndex];
+                if (!pointMeta) {
+                    continue;
+                }
                 if (pointMeta && pointMeta.syntheticReturnHome === true) {
                     continue;
                 }
-                waypointVertices.push(point.x, point.y, point.z);
+                waypointVertices.push(
+                    pointMeta.markerX - origin.x,
+                    pointMeta.markerY - origin.y,
+                    pointMeta.markerZ - origin.z
+                );
             }
 
             for (const routeSegment of routeSegments) {

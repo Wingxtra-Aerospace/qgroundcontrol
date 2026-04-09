@@ -694,6 +694,7 @@ Item {
             }
 
             let routeAltitudeAmsl = altitudeInfo.altitudeAmsl;
+            const landCommand = (item.isLandCommand === true);
             if (fixedWingProfile &&
                     item.isTakeoffItem === true &&
                     item.specifiesCoordinate !== true &&
@@ -701,6 +702,13 @@ Item {
                     homeCoordinate.isValid === true &&
                     isFinite(homeAmsl)) {
                 routeAltitudeAmsl = homeAmsl;
+            } else if (!fixedWingProfile &&
+                    landCommand &&
+                    lastRouteWaypoint &&
+                    isFinite(lastRouteWaypoint.altitudeAmsl)) {
+                // Multicopter/VTOL land behavior is "arrive above the land point, then descend vertically".
+                // Keep the route point at the incoming leg altitude so the 3D path matches that intent.
+                routeAltitudeAmsl = lastRouteWaypoint.altitudeAmsl;
             }
 
             waypoints.push({
@@ -712,10 +720,13 @@ Item {
                 altitudeInputMeters: altitudeInfo.inputAltitude,
                 altitudeAmsl: routeAltitudeAmsl,
                 altitudeAMSL_m: routeAltitudeAmsl,
+                routeAltitudeAmsl: routeAltitudeAmsl,
                 groundAltitudeAmsl: altitudeInfo.groundAltitudeAmsl,
                 groundAMSL_m: altitudeInfo.groundAltitudeAmsl,
+                displayAltitudeAmsl: altitudeInfo.altitudeAmsl,
                 frameType: altitudeInfo.frameType,
                 validTerrain: altitudeInfo.validTerrain,
+                landCommand: landCommand,
                 suppressVerticalLine: !!fixedWingLandingPattern
             });
             lastRouteWaypoint = waypoints[waypoints.length - 1];
