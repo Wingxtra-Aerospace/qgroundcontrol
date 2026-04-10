@@ -287,6 +287,7 @@ void Vehicle::_commonInit()
     connect(this, &Vehicle::coordinateChanged,      this, &Vehicle::_updateDistanceHeadingToHome);
     connect(this, &Vehicle::coordinateChanged,      this, &Vehicle::_updateDistanceToGCS);
     connect(this, &Vehicle::homePositionChanged,    this, &Vehicle::_updateDistanceHeadingToHome);
+    connect(this, &Vehicle::homePositionChanged,    this, &Vehicle::_updateHomeTerrainAltitude);
     connect(this, &Vehicle::hobbsMeterChanged,      this, &Vehicle::_updateHobbsMeter);
     connect(this, &Vehicle::coordinateChanged,      this, &Vehicle::_updateAltAboveTerrain);
     // Initialize alt above terrain to Nan so frontend can display it correctly in case the terrain query had no response
@@ -3773,6 +3774,46 @@ void Vehicle::_doSetHomeTerrainReceived(bool success, QList<double> heights)
     // Clean up
     _currentDoSetHomeTerrainAtCoordinateQuery = nullptr;
     _doSetHomeCoordinate = QGeoCoordinate(); // So isValid() will no longer return true, for extra safety
+}
+
+void Vehicle::_updateHomeTerrainAltitude()
+{
+    if (!_homePosition.isValid()) {
+        if (!qIsNaN(_homeTerrainAltitudeAmsl)) {
+            _homeTerrainAltitudeAmsl = qQNaN();
+            emit homeTerrainAltitudeAmslChanged(_homeTerrainAltitudeAmsl);
+        }
+        return;
+    }
+
+    if (_homeTerrainAltitudeTerrainAtCoordinateQuery) {
+        disconnect(_homeTerrainAltitudeTerrainAtCoordinateQuery, &TerrainAtCoordinateQuery::terrainDataReceived, this, &Vehicle::_homeTerrainAltitudeReceived);
+        _homeTerrainAltitudeTerrainAtCoordinateQuery = nullptr;
+    }
+
+    _homeTerrainAltitudeTerrainAtCoordinateQuery = new TerrainAtCoordinateQuery(true /* autoDelete */);
+    connect(_homeTerrainAltitudeTerrainAtCoordinateQuery, &TerrainAtCoordinateQuery::terrainDataReceived, this, &Vehicle::_homeTerrainAltitudeReceived);
+    QList<QGeoCoordinate> rgCoord;
+    rgCoord.append(_homePosition);
+    _homeTerrainAltitudeTerrainAtCoordinateQuery->requestData(rgCoord);
+}
+
+void Vehicle::_homeTerrainAltitudeReceived(bool success, QList<double> heights)
+{
+    const double newHomeTerrainAltitudeAmsl = (success && !heights.isEmpty()) ? heights[0] : qQNaN();
+    const bool changed =
+        (qIsNaN(_homeTerrainAltitudeAmsl) != qIsNaN(newHomeTerrainAltitudeAmsl)) ||
+        (!qIsNaN(_homeTerrainAltitudeAmsl) && !qIsNaN(newHomeTerrainAltitudeAmsl) && !qFuzzyCompare(_homeTerrainAltitudeAmsl, newHomeTerrainAltitudeAmsl));
+
+    _homeTerrainAltitudeTerrainAtCoordinateQuery = nullptr;
+
+    if (changed) {
+        _homeTerrainAltitudeAmsl = newHomeTerrainAltitudeAmsl;
+        emit homeTerrainAltitudeAmslChanged(_homeTerrainAltitudeAmsl);
+        _altitudeAboveTerrLastCoord = QGeoCoordinate();
+        _altitudeAboveTerrLastRelAlt = qQNaN();
+        _updateAltAboveTerrain();
+    }
 }
 
 void Vehicle::_updateAltAboveTerrain()

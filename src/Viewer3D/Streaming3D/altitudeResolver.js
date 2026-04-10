@@ -25,6 +25,7 @@
         const altitudeRelative = toFiniteNumber(sourceInput.altitudeRelative);
         const altitudeAboveTerrain = toFiniteNumber(sourceInput.altitudeAboveTerrain);
         const homeAltitudeAmsl = toFiniteNumber(sourceInput.homeAltitudeAmsl);
+        const elevationEnabled = sourceInput.elevationEnabled !== false;
 
         const hasAmsl = Number.isFinite(altitudeAmsl);
         const hasRelative = Number.isFinite(altitudeRelative);
@@ -42,6 +43,27 @@
             : (Number.isFinite(resolvedAmsl) && hasHome
                 ? (resolvedAmsl - homeAltitudeAmsl)
                 : Number.NaN);
+
+        if (elevationEnabled !== true) {
+            const flatRelativeMeters = Number.isFinite(resolvedRelative)
+                ? resolvedRelative
+                : (hasReportedAgl ? altitudeAboveTerrain : 0.0);
+            const flatAmslMeters = Number.isFinite(resolvedAmsl)
+                ? resolvedAmsl
+                : (hasHome && Number.isFinite(flatRelativeMeters)
+                    ? (homeAltitudeAmsl + flatRelativeMeters)
+                    : Number.NaN);
+
+            return {
+                aglMeters: Math.max(0.0, flatRelativeMeters),
+                amslMeters: Number.isFinite(flatAmslMeters) ? flatAmslMeters : Number.NaN,
+                relativeMeters: Number.isFinite(flatRelativeMeters) ? flatRelativeMeters : Number.NaN,
+                homeAmslMeters: hasHome ? homeAltitudeAmsl : Number.NaN,
+                terrainAmslMeters: hasHome ? homeAltitudeAmsl : Number.NaN,
+                terrainHomeDeltaMeters: 0.0,
+                source: "flat_relative_home"
+            };
+        }
 
         let aglMeters = Number.NaN;
         let source = AltitudeSources.unknown;

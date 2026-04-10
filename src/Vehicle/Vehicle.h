@@ -137,6 +137,7 @@ public:
     Q_PROPERTY(AutoPilotPlugin*     autopilotPlugin             MEMBER _autopilotPlugin                                             CONSTANT)
     Q_PROPERTY(QGeoCoordinate       coordinate                  READ coordinate                                                     NOTIFY coordinateChanged)
     Q_PROPERTY(QGeoCoordinate       homePosition                READ homePosition                                                   NOTIFY homePositionChanged)
+    Q_PROPERTY(double               homeTerrainAltitudeAmsl     READ homeTerrainAltitudeAmsl                                        NOTIFY homeTerrainAltitudeAmslChanged)
     Q_PROPERTY(QGeoCoordinate       armedPosition               READ armedPosition                                                  NOTIFY armedPositionChanged)
     Q_PROPERTY(bool                 armed                       READ armed                      WRITE setArmedShowError             NOTIFY armedChanged)
     Q_PROPERTY(bool                 autoDisarm                  READ autoDisarm                                                     NOTIFY autoDisarmChanged)
@@ -472,6 +473,7 @@ public:
 
 
     QGeoCoordinate homePosition();
+    double homeTerrainAltitudeAmsl() const { return _homeTerrainAltitudeAmsl; }
 
     bool armed              () const{ return _armed; }
     void setArmed           (bool armed, bool showError);
@@ -835,6 +837,7 @@ signals:
     void joystickEnabledChanged         (bool enabled);
     void mavlinkMessageReceived         (const mavlink_message_t& message);
     void homePositionChanged            (const QGeoCoordinate& homePosition);
+    void homeTerrainAltitudeAmslChanged (double homeTerrainAltitudeAmsl);
     void armedPositionChanged();
     void armedChanged                   (bool armed);
     void flightModeChanged              (const QString& flightMode);
@@ -952,6 +955,8 @@ private slots:
     void _updateFlightTime                  ();
     void _gotProgressUpdate                 (float progressValue);
     void _doSetHomeTerrainReceived          (bool success, QList<double> heights);
+    void _updateHomeTerrainAltitude         ();
+    void _homeTerrainAltitudeReceived       (bool success, QList<double> heights);
     void _updateAltAboveTerrain             ();
     void _altitudeAboveTerrainReceived      (bool sucess, QList<double> heights);
 
@@ -1297,6 +1302,8 @@ private:
     // Terrain query members, used to get altitude above terrain Fact
     QElapsedTimer               _altitudeAboveTerrQueryTimer;
     TerrainAtCoordinateQuery*   _altitudeAboveTerrTerrainAtCoordinateQuery = nullptr;
+    TerrainAtCoordinateQuery*   _homeTerrainAltitudeTerrainAtCoordinateQuery = nullptr;
+    double                      _homeTerrainAltitudeAmsl = qQNaN();
     // We use this to limit above terrain altitude queries based on distance and altitude change
     QGeoCoordinate              _altitudeAboveTerrLastCoord;
     float                       _altitudeAboveTerrLastRelAlt = qQNaN();

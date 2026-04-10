@@ -140,47 +140,96 @@ MapQuickItem {
         return Number.NaN
     }
 
-    function _telemetryAglMeters() {
-        if (vehicle && vehicle.altitudeAboveTerr && isFinite(Number(vehicle.altitudeAboveTerr.rawValue))) {
-            return Number(vehicle.altitudeAboveTerr.rawValue)
-        }
-
-        if (vehicle && vehicle.altitudeRelative && isFinite(Number(vehicle.altitudeRelative.rawValue))) {
-            return Number(vehicle.altitudeRelative.rawValue)
-        }
-
-        return Number.NaN
+    function _telemetryElevationEnabled() {
+        return QGroundControl.loadBoolGlobalSetting("FlyView/ViewControls/ElevationEnabled", true)
     }
 
-    function _telemetryTerrainAmslMeters() {
-        const aglMeters = _telemetryAglMeters()
-        const altitudeAmslMeters = (vehicle && vehicle.altitudeAMSL && isFinite(Number(vehicle.altitudeAMSL.rawValue)))
+    function _telemetryAltitudeMetrics() {
+        if (!vehicle) {
+            return null
+        }
+
+        const altitudeAmslMeters = (vehicle.altitudeAMSL && isFinite(Number(vehicle.altitudeAMSL.rawValue)))
                 ? Number(vehicle.altitudeAMSL.rawValue)
                 : Number.NaN
-
-        if (isFinite(altitudeAmslMeters) && isFinite(aglMeters)) {
-            return altitudeAmslMeters - aglMeters
-        }
-
-        const homeAmslMeters = _telemetryHomeAmslMeters()
-        const altitudeRelativeMeters = (vehicle && vehicle.altitudeRelative && isFinite(Number(vehicle.altitudeRelative.rawValue)))
+        const altitudeRelativeMeters = (vehicle.altitudeRelative && isFinite(Number(vehicle.altitudeRelative.rawValue)))
                 ? Number(vehicle.altitudeRelative.rawValue)
                 : Number.NaN
-        if (isFinite(homeAmslMeters) && isFinite(altitudeRelativeMeters) && isFinite(aglMeters)) {
-            return (homeAmslMeters + altitudeRelativeMeters) - aglMeters
+        const altitudeAboveTerrainMeters = (vehicle.altitudeAboveTerr && isFinite(Number(vehicle.altitudeAboveTerr.rawValue)))
+                ? Number(vehicle.altitudeAboveTerr.rawValue)
+                : Number.NaN
+        const homeAmslMeters = _telemetryHomeAmslMeters()
+        const homeTerrainAmslMeters = (vehicle && isFinite(Number(vehicle.homeTerrainAltitudeAmsl)))
+                ? Number(vehicle.homeTerrainAltitudeAmsl)
+                : Number.NaN
+        const elevationEnabled = _telemetryElevationEnabled()
+
+        if (!elevationEnabled) {
+            const flatRelativeMeters = isFinite(altitudeRelativeMeters)
+                    ? altitudeRelativeMeters
+                    : (isFinite(altitudeAboveTerrainMeters)
+                        ? altitudeAboveTerrainMeters
+                        : (isFinite(altitudeAmslMeters) && isFinite(homeAmslMeters)
+                            ? (altitudeAmslMeters - homeAmslMeters)
+                            : Number.NaN))
+            const flatAmslMeters = isFinite(altitudeAmslMeters)
+                    ? altitudeAmslMeters
+                    : (isFinite(flatRelativeMeters) && isFinite(homeAmslMeters)
+                        ? (homeAmslMeters + flatRelativeMeters)
+                        : Number.NaN)
+
+            return {
+                aglMeters: isFinite(flatRelativeMeters) ? Math.max(0.0, flatRelativeMeters) : Number.NaN,
+                amslMeters: flatAmslMeters,
+                relativeMeters: flatRelativeMeters,
+                homeAmslMeters: homeAmslMeters,
+                terrainHomeDeltaMeters: 0.0
+            }
         }
 
-        return Number.NaN
+        const currentTerrainAmslMeters = (isFinite(altitudeAmslMeters) && isFinite(altitudeAboveTerrainMeters))
+                ? (altitudeAmslMeters - altitudeAboveTerrainMeters)
+                : Number.NaN
+        let groundVsHomeMeters = Number.NaN
+        if (isFinite(currentTerrainAmslMeters) && isFinite(homeTerrainAmslMeters)) {
+            groundVsHomeMeters = currentTerrainAmslMeters - homeTerrainAmslMeters
+        } else if (isFinite(altitudeRelativeMeters) && isFinite(altitudeAboveTerrainMeters)) {
+            groundVsHomeMeters = altitudeRelativeMeters - altitudeAboveTerrainMeters
+        } else if (isFinite(currentTerrainAmslMeters) && isFinite(homeAmslMeters)) {
+            groundVsHomeMeters = currentTerrainAmslMeters - homeAmslMeters
+        }
+
+        const aglMeters = (isFinite(altitudeRelativeMeters) && isFinite(groundVsHomeMeters))
+                ? Math.max(0.0, altitudeRelativeMeters - groundVsHomeMeters)
+                : (isFinite(altitudeAboveTerrainMeters)
+                    ? Math.max(0.0, altitudeAboveTerrainMeters)
+                    : (isFinite(altitudeRelativeMeters)
+                        ? Math.max(0.0, altitudeRelativeMeters)
+                        : (isFinite(altitudeAmslMeters) && isFinite(homeAmslMeters)
+                            ? Math.max(0.0, altitudeAmslMeters - homeAmslMeters)
+                            : Number.NaN)))
+
+        return {
+            aglMeters: aglMeters,
+            amslMeters: altitudeAmslMeters,
+            relativeMeters: altitudeRelativeMeters,
+            homeAmslMeters: homeAmslMeters,
+            terrainHomeDeltaMeters: groundVsHomeMeters
+        }
+    }
+
+    function _telemetryAglMeters() {
+        const metrics = _telemetryAltitudeMetrics()
+        return metrics && isFinite(Number(metrics.aglMeters))
+                ? Number(metrics.aglMeters)
+                : Number.NaN
     }
 
     function _telemetryGroundVsHomeMeters() {
-        const terrainAmslMeters = _telemetryTerrainAmslMeters()
-        const homeAmslMeters = _telemetryHomeAmslMeters()
-        if (isFinite(terrainAmslMeters) && isFinite(homeAmslMeters)) {
-            return terrainAmslMeters - homeAmslMeters
-        }
-
-        return Number.NaN
+        const metrics = _telemetryAltitudeMetrics()
+        return metrics && isFinite(Number(metrics.terrainHomeDeltaMeters))
+                ? Number(metrics.terrainHomeDeltaMeters)
+                : Number.NaN
     }
 
     function _vehicleTelemetryText() {

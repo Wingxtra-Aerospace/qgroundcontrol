@@ -252,6 +252,9 @@ Item {
         const altitudeRelativeFactValue = vehicle.altitudeRelative ? vehicle.altitudeRelative.rawValue : Number.NaN;
         const altitudeAboveTerrainFactValue = vehicle.altitudeAboveTerr ? vehicle.altitudeAboveTerr.rawValue : Number.NaN;
         const groundSpeedFactValue = vehicle.groundSpeed ? vehicle.groundSpeed.rawValue : Number.NaN;
+        const homeTerrainAltitudeAmslValue = vehicle && isFinite(_numberValue(vehicle.homeTerrainAltitudeAmsl, Number.NaN))
+            ? _numberValue(vehicle.homeTerrainAltitudeAmsl, Number.NaN)
+            : Number.NaN;
         const coordinateAltitude = vehicleCoordinate ? vehicleCoordinate.altitude : Number.NaN;
         const homeCoordinate = _homeCoordinateForTakeoffForVehicle(vehicle, vehicleMissionController);
         const homeLatitude = homeCoordinate && homeCoordinate.isValid
@@ -280,6 +283,7 @@ Item {
             altitudeAboveTerrain: _numberValue(altitudeAboveTerrainFactValue, Number.NaN),
             groundSpeed: _numberValue(groundSpeedFactValue, Number.NaN),
             homeAltitudeAmsl: _homeAltitudeAmslForVehicle(vehicle, vehicleMissionController),
+            homeTerrainAltitudeAmsl: homeTerrainAltitudeAmslValue,
             homeLatitude: homeLatitude,
             homeLongitude: homeLongitude,
             fixedWing: _isFixedWingVehicle(vehicle),
