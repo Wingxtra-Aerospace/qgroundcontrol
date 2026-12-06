@@ -68,6 +68,9 @@ qt_add_qml_module(FlightDisplayModule
         PreFlightRCCheck.qml
         PreFlightSensorsHealthCheck.qml
         PreFlightSoundCheck.qml
+        PreFlightWinchCheck.qml
+        PreFlightWinchCutterBatteryCheck.qml
+        PreFlightWinchCutterCheck.qml
         ProximityRadarValues.qml
         ProximityRadarVideoView.qml
         QGCVideoBackground.qml

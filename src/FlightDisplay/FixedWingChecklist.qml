@@ -77,6 +77,15 @@ Item {
                 manualText:     qsTr("Configured and started? Payload lid closed?")
             }
 
+            PreFlightWinchCheck {
+            }
+
+            PreFlightWinchCutterBatteryCheck {
+            }
+
+            PreFlightWinchCutterCheck {
+            }
+
             PreFlightCheckButton {
                 name:           qsTr("Wind & weather")
                 manualText:     qsTr("OK for your platform? Lauching into the wind?")

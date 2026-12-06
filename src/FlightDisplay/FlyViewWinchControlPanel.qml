@@ -67,7 +67,6 @@ ColumnLayout {
         return list
     }
 
-    property bool _showDetails:         false
     property bool _showDeliverySettings: false
     property bool _showMore:            false
 
@@ -266,6 +265,41 @@ ColumnLayout {
             }
         }
 
+        // ---- live details, always visible at the top for quick reading
+        ColumnLayout {
+            Layout.fillWidth:   true
+            visible:            root._winch !== null
+            spacing:            0
+
+            InfoRow {
+                label:  qsTr("Motor")
+                value:  root._winch ? root._winch.motorStatusText + (root._winch.motorRpm !== 0 ? qsTr(", %1 rpm").arg(root._winch.motorRpm) : "") : ""
+                warn:   root._winch ? root._winch.motorFault : false
+            }
+            InfoRow {
+                label:  qsTr("Power")
+                value:  root._winch ? qsTr("%1 V, %2 A").arg(root._winch.inputVoltage.toFixed(1)).arg(root._winch.busCurrent.toFixed(1)) : ""
+            }
+            InfoRow {
+                label:  qsTr("Cutter")
+                value:  root._winch ? qsTr("%1, %2 V").arg(root._winch.cutterBatteryText).arg(root._winch.cutterBatteryVoltage.toFixed(2)) : ""
+                warn:   root._winch ? !root._winch.cutterBatteryOk : false
+            }
+            InfoRow {
+                label:  qsTr("Swing")
+                value:  root._winch ? qsTr("max %1, heading %2").arg(root._winch.swingMaxAngle).arg(root._winch.swingHeading) : ""
+            }
+            InfoRow {
+                label:  qsTr("Rangefinder")
+                value:  root._winch ? (root._winch.rangefinderOk ? qsTr("%1 m").arg(root._winch.rangefinderDistance.toFixed(2)) : qsTr("No reading")) : ""
+                warn:   root._winch ? !root._winch.rangefinderOk : false
+            }
+            InfoRow {
+                label:  qsTr("Bridge")
+                value:  root._winch ? qsTr("%1 v%2").arg(root._winch.bridgeOnFlightController ? qsTr("Flight controller") : qsTr("Companion computer")).arg(root._winch.bridgeVersion) : ""
+            }
+        }
+
         // ---- warnings, only when something needs attention
         Rectangle {
             Layout.fillWidth:   true
@@ -297,20 +331,45 @@ ColumnLayout {
             }
         }
 
-        // ---- STOP
-        QGCButton {
+        // ---- emergency row: STOP and CUT ROPE
+        RowLayout {
             Layout.fillWidth:   true
-            text:               root._winch && root._winch.sequenceActive ? qsTr("STOP DELIVERY") : qsTr("STOP")
-            fontWeight:         Font.Bold
-            pointSize:          ScreenTools.mediumFontPointSize
-            heightFactor:       0.8
-            backgroundColor:    root._pal.colorRed
-            textColor:          "white"
-            onClicked: {
-                if (root._winch.sequenceActive) {
-                    root._winch.abortSequence()
-                } else {
-                    root._winch.stop()
+            spacing:            root._fw * 0.5
+
+            QGCButton {
+                Layout.fillWidth:       true
+                Layout.preferredWidth:  2
+                text:               root._winch && root._winch.sequenceActive ? qsTr("STOP DELIVERY") : qsTr("STOP")
+                fontWeight:         Font.Bold
+                pointSize:          ScreenTools.mediumFontPointSize
+                heightFactor:       0.8
+                backgroundColor:    root._pal.colorRed
+                textColor:          "white"
+                onClicked: {
+                    if (root._winch.sequenceActive) {
+                        root._winch.abortSequence()
+                    } else {
+                        root._winch.stop()
+                    }
+                }
+            }
+
+            // Emergency use (entanglement): no admin sign-in, just one confirmation against a stray tap
+            QGCButton {
+                Layout.fillWidth:       true
+                Layout.preferredWidth:  1
+                text:               qsTr("CUT ROPE")
+                fontWeight:         Font.Bold
+                pointSize:          ScreenTools.mediumFontPointSize
+                heightFactor:       0.8
+                backgroundColor:    "#5c0a0a"
+                textColor:          "white"
+                enabled:            root._winchData
+                onClicked: {
+                    mainWindow.showMessageDialog(qsTr("CUT ROPE"),
+                                                 qsTr("Cut the winch rope now? The hook and anything on it will drop. This cannot be undone."),
+                                                 Dialog.Yes | Dialog.Cancel,
+                                                 function() { root._winch.cutRope() })
                 }
             }
         }
@@ -437,9 +496,39 @@ ColumnLayout {
 
             QGCCheckBoxSlider {
                 Layout.fillWidth:   true
-                text:               qsTr("Raise after touchdown (%1 s)").arg(_serialWinchSettings.dwellSec)
+                text:               qsTr("Raise after touchdown")
                 checked:            _serialWinchSettings.autoRaise
                 onClicked:          _serialWinchSettings.autoRaise = checked
+            }
+
+            // Wait on the ground before raising, so the hook has time to release the payload
+            RowLayout {
+                Layout.fillWidth:   true
+                spacing:            root._fw * 0.5
+                enabled:            _serialWinchSettings.autoRaise
+                opacity:            enabled ? 1 : 0.5
+
+                QGCLabel {
+                    Layout.fillWidth:   true
+                    text:               qsTr("Wait before raising")
+                }
+                QGCButton {
+                    text:       "−"
+                    onClicked:  _serialWinchSettings.dwellSec = Math.max(0, _serialWinchSettings.dwellSec - 1)
+                }
+                QGCTextField {
+                    Layout.preferredWidth:  root._fw * 9
+                    text:                   _serialWinchSettings.dwellSec
+                    validator:              IntValidator { bottom: 0; top: 120 }
+                    showUnits:              true
+                    unitsLabel:             "s"
+                    horizontalAlignment:    Text.AlignHCenter
+                    onEditingFinished:      if (acceptableInput) _serialWinchSettings.dwellSec = parseInt(text)
+                }
+                QGCButton {
+                    text:       "+"
+                    onClicked:  _serialWinchSettings.dwellSec = Math.min(120, _serialWinchSettings.dwellSec + 1)
+                }
             }
 
             QGCLabel {
@@ -449,46 +538,6 @@ ColumnLayout {
                 font.pointSize:     ScreenTools.smallFontPointSize
                 opacity:            0.7
                 text:               qsTr("Hook offset is the distance from the rangefinder down to the bottom of the hook when fully raised. Delivery lowers fast to just above the ground, then slowly to touchdown, and runs on the aircraft even if the link drops.")
-            }
-        }
-
-        SectionToggle {
-            text:       qsTr("Details")
-            open:       root._showDetails
-            onToggled:  root._showDetails = !root._showDetails
-        }
-
-        ColumnLayout {
-            Layout.fillWidth:   true
-            visible:            root._showDetails && root._winch !== null
-            spacing:            0
-
-            InfoRow {
-                label:  qsTr("Motor")
-                value:  root._winch ? root._winch.motorStatusText + (root._winch.motorRpm !== 0 ? qsTr(", %1 rpm").arg(root._winch.motorRpm) : "") : ""
-                warn:   root._winch ? root._winch.motorFault : false
-            }
-            InfoRow {
-                label:  qsTr("Power")
-                value:  root._winch ? qsTr("%1 V, %2 A").arg(root._winch.inputVoltage.toFixed(1)).arg(root._winch.busCurrent.toFixed(1)) : ""
-            }
-            InfoRow {
-                label:  qsTr("Cutter")
-                value:  root._winch ? qsTr("%1, %2 V").arg(root._winch.cutterBatteryText).arg(root._winch.cutterBatteryVoltage.toFixed(2)) : ""
-                warn:   root._winch ? !root._winch.cutterBatteryOk : false
-            }
-            InfoRow {
-                label:  qsTr("Swing")
-                value:  root._winch ? qsTr("max %1, heading %2").arg(root._winch.swingMaxAngle).arg(root._winch.swingHeading) : ""
-            }
-            InfoRow {
-                label:  qsTr("Rangefinder")
-                value:  root._winch ? (root._winch.rangefinderOk ? qsTr("%1 m").arg(root._winch.rangefinderDistance.toFixed(2)) : qsTr("No reading")) : ""
-                warn:   root._winch ? !root._winch.rangefinderOk : false
-            }
-            InfoRow {
-                label:  qsTr("Bridge")
-                value:  root._winch ? qsTr("%1 v%2").arg(root._winch.bridgeOnFlightController ? qsTr("Flight controller") : qsTr("Companion computer")).arg(root._winch.bridgeVersion) : ""
             }
         }
 
@@ -534,21 +583,6 @@ ColumnLayout {
                     model:              [ "XD-10", "XD-15 / XD-25", "XD-50 / XD-80", "XD-150 / XD-300" ]
                     currentIndex:       _serialWinchSettings.model
                     onActivated:        (index) => _serialWinchSettings.model = index
-                }
-            }
-
-            QGCButton {
-                Layout.fillWidth:   true
-                text:               qsTr("Cut Rope (admin)")
-                textColor:          root._pal.colorRed
-                enabled:            root._winchData
-                onClicked: {
-                    mainWindow.requireAdmin(function() {
-                        mainWindow.showMessageDialog(qsTr("CUT ROPE"),
-                                                     qsTr("This cuts the winch rope and drops the hook and anything on it. It cannot be undone.\n\nCut the rope now?"),
-                                                     Dialog.Yes | Dialog.Cancel,
-                                                     function() { root._winch.cutRope() })
-                    })
                 }
             }
 
