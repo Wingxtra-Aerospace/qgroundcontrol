@@ -136,6 +136,9 @@ public:
     /// Returns an empty string on success, otherwise the reason it failed
     Q_INVOKABLE QString adminChangePassword(const QString &currentPassword, const QString &newPassword);
 
+    /// Random MAVLink signing key (32 characters from the system's secure random source)
+    Q_INVOKABLE static QString generateSigningKey();
+
     bool adminUnlocked() const { return _adminUnlocked; }
     bool adminUsingDefaultPassword() const;
     int  adminLockoutSeconds() const;

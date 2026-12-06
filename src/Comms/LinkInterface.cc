@@ -15,6 +15,8 @@
 #include "SettingsManager.h"
 #include "MavlinkSettings.h"
 
+#include <QtCore/QDateTime>
+#include <QtCore/QTimer>
 #include <QtQml/QQmlEngine>
 
 QGC_LOGGING_CATEGORY(LinkInterfaceLog, "qgc.comms.linkinterface")
@@ -51,22 +53,27 @@ bool LinkInterface::mavlinkChannelIsSet() const
 
 bool LinkInterface::initMavlinkSigning()
 {
-    if (!isSecureConnection()) {
-        auto mavlinkSettings = SettingsManager::instance()->mavlinkSettings();
-        const QByteArray signingKeyBytes = mavlinkSettings->mavlink2SigningKey()->rawValue().toByteArray();
-        if (MAVLinkSigning::initSigning(static_cast<mavlink_channel_t>(_mavlinkChannel), signingKeyBytes, MAVLinkSigning::insecureConnectionAccceptUnsignedCallback)) {
-            if (signingKeyBytes.isEmpty()) {
-                qCDebug(LinkInterfaceLog) << "Signing disabled on channel" << _mavlinkChannel;
-            } else {
-                qCDebug(LinkInterfaceLog) << "Signing enabled on channel" << _mavlinkChannel;
-            }
-        } else {
-            qCWarning(LinkInterfaceLog) << Q_FUNC_INFO << "Failed To enable Signing on channel" << _mavlinkChannel;
-            // FIXME: What should we do here?
-            return false;
-        }
+    // Outgoing messages are signed on every link when a key is set, otherwise a vehicle that requires
+    // signing ignores our commands. Secure links (direct USB) still accept unsigned incoming messages so
+    // a vehicle that has no key yet can be set up over USB.
+    auto mavlinkSettings = SettingsManager::instance()->mavlinkSettings();
+    const QByteArray signingKeyBytes = mavlinkSettings->mavlink2SigningKey()->rawValue().toByteArray();
+    const mavlink_accept_unsigned_t acceptUnsigned = isSecureConnection()
+        ? MAVLinkSigning::secureConnectionAccceptUnsignedCallback
+        : MAVLinkSigning::insecureConnectionAccceptUnsignedCallback;
+
+    _signingRejectCount = 0;
+    _signingRejectWindowStartMs = 0;
+    _signingLastNoticeMs = 0;
+    _signingNoKeyNoticeShown = false;
+
+    if (!MAVLinkSigning::initSigning(static_cast<mavlink_channel_t>(_mavlinkChannel), signingKeyBytes, acceptUnsigned)) {
+        qCWarning(LinkInterfaceLog) << Q_FUNC_INFO << "Failed To enable Signing on channel" << _mavlinkChannel;
+        return false;
     }
 
+    qCDebug(LinkInterfaceLog) << "Signing" << (signingKeyBytes.isEmpty() ? "disabled" : "enabled") << "on channel" << _mavlinkChannel
+                              << (isSecureConnection() ? "(secure link)" : "");
     return true;
 }
 
@@ -131,12 +138,58 @@ void LinkInterface::_connectionRemoved()
     }
 }
 
-void LinkInterface::setSigningSignatureFailure(bool failure)
+void LinkInterface::reportSigningRx(SigningRx event)
 {
-    if (_signingSignatureFailure != failure) {
-        _signingSignatureFailure = failure;
-        if (_signingSignatureFailure) {
-            emit communicationError(tr("Signing Failure"), tr("Signing signature mismatch"));
+    static constexpr int kRejectThreshold = 5;          // rejected messages ...
+    static constexpr qint64 kRejectWindowMs = 5000;     // ... within this window before warning
+    static constexpr qint64 kNoticeRepeatMs = 30000;    // don't repeat the warning more often than this
+
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+
+    switch (event) {
+    case SigningRx::Accepted:
+        _signingRejectCount = 0;
+        _signingRejectWindowStartMs = 0;
+        return;
+
+    case SigningRx::SignedWithoutLocalKey:
+        if (_signingNoKeyNoticeShown) {
+            return;
         }
+        _signingNoKeyNoticeShown = true;
+        _showSigningNotice(tr("The vehicle is signing its MAVLink messages but Nexus has no signing key, so the vehicle may ignore commands from Nexus on this link. An admin can set the key in Application Settings > Telemetry."));
+        return;
+
+    case SigningRx::RejectedWrongKey:
+    case SigningRx::RejectedUnsigned:
+        break;
     }
+
+    if ((_signingRejectWindowStartMs == 0) || ((now - _signingRejectWindowStartMs) > kRejectWindowMs)) {
+        _signingRejectWindowStartMs = now;
+        _signingRejectCount = 0;
+    }
+    if (++_signingRejectCount < kRejectThreshold) {
+        return;
+    }
+    if ((_signingLastNoticeMs != 0) && ((now - _signingLastNoticeMs) < kNoticeRepeatMs)) {
+        return;
+    }
+    _signingLastNoticeMs = now;
+
+    if (event == SigningRx::RejectedWrongKey) {
+        _showSigningNotice(tr("Messages from the vehicle are signed with a different key and are being ignored. Make sure Nexus and the vehicle use the same signing key."));
+    } else {
+        _showSigningNotice(tr("Nexus has a signing key but the vehicle is not signing, so its messages are being ignored. Send the key to the vehicle over USB, or turn signing off in Nexus."));
+    }
+}
+
+void LinkInterface::_showSigningNotice(const QString &message)
+{
+    const QString linkName = _config ? _config->name() : QString();
+    qCWarning(LinkInterfaceLog) << "MAVLink signing:" << linkName << message;
+    const QString title = linkName.isEmpty() ? tr("MAVLink Signing") : tr("MAVLink Signing (%1)").arg(linkName);
+    QTimer::singleShot(0, qgcApp(), [message, title]() {
+        qgcApp()->showTransientTopMessage(message, title, 10000, QStringLiteral("warning"));
+    });
 }

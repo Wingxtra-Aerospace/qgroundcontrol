@@ -15,6 +15,7 @@
 #include "QGCTemporaryFile.h"
 #include "SettingsManager.h"
 #include "MavlinkSettings.h"
+#include "MAVLinkSigning.h"
 #include "AppSettings.h"
 #include "QmlObjectListModel.h"
 
@@ -115,8 +116,38 @@ void MAVLinkProtocol::receiveBytes(LinkInterface *link, const QByteArray &data)
         mavlink_message_t message{};
         mavlink_status_t status{};
 
-        if (mavlink_parse_char(mavlinkChannel, byte, &message, &status) != MAVLINK_FRAMING_OK) {
+        // Same as mavlink_parse_char, but mavlink_frame_char lets us see signature failures
+        // instead of having them folded into "incomplete".
+        const uint8_t framing = mavlink_frame_char(mavlinkChannel, byte, &message, &status);
+        if ((framing == MAVLINK_FRAMING_BAD_CRC) || (framing == MAVLINK_FRAMING_BAD_SIGNATURE)) {
+            mavlink_message_t *const rxmsg = mavlink_get_channel_buffer(mavlinkChannel);
+            mavlink_status_t *const chanStatus = mavlink_get_channel_status(mavlinkChannel);
+            if (framing == MAVLINK_FRAMING_BAD_SIGNATURE) {
+                link->reportSigningRx((rxmsg->incompat_flags & MAVLINK_IFLAG_SIGNED)
+                                          ? LinkInterface::SigningRx::RejectedWrongKey
+                                          : LinkInterface::SigningRx::RejectedUnsigned);
+            }
+            chanStatus->parse_error++;
+            chanStatus->msg_received = MAVLINK_FRAMING_INCOMPLETE;
+            chanStatus->parse_state = MAVLINK_PARSE_STATE_IDLE;
+            if (byte == MAVLINK_STX) {
+                chanStatus->parse_state = MAVLINK_PARSE_STATE_GOT_STX;
+                rxmsg->len = 0;
+                mavlink_start_checksum(rxmsg);
+            }
             continue;
+        }
+        if (framing != MAVLINK_FRAMING_OK) {
+            continue;
+        }
+
+        if (message.incompat_flags & MAVLINK_IFLAG_SIGNED) {
+            if (MAVLinkSigning::channelSigningEnabled(static_cast<mavlink_channel_t>(mavlinkChannel))) {
+                link->reportSigningRx(LinkInterface::SigningRx::Accepted);
+            } else if (!link->isSecureConnection()) {
+                // Over USB the vehicle accepts unsigned commands anyway, so only warn on other links
+                link->reportSigningRx(LinkInterface::SigningRx::SignedWithoutLocalKey);
+            }
         }
 
         _updateVersion(link, mavlinkChannel);

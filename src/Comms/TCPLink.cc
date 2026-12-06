@@ -313,5 +313,7 @@ void TCPLink::_writeBytes(const QByteArray& bytes)
 
 bool TCPLink::isSecureConnection() const
 {
-    return QGCDeviceInfo::isNetworkEthernet();
+    // The PC having a wired network port says nothing about the path to the vehicle (radio, Wi-Fi,
+    // Tailscale over the internet), so network links are never treated as secure.
+    return false;
 }

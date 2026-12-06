@@ -392,6 +392,7 @@ void Vehicle::_commonInit()
     _loadJoystickSettings();
 
     _gimbalController = new GimbalController(this);
+    _winchController = new WinchController(this);
 
     // Create camera manager instance
     _cameraManager = _firmwarePlugin->createCameraManager(this);
@@ -1352,6 +1353,13 @@ void Vehicle::_handleHeartbeat(mavlink_message_t& message)
     mavlink_heartbeat_t heartbeat;
 
     mavlink_msg_heartbeat_decode(&message, &heartbeat);
+
+    // The vehicle signs everything it sends once it has a key, so its heartbeat tells us whether signing is on
+    const bool signing = (message.incompat_flags & MAVLINK_IFLAG_SIGNED) != 0;
+    if (signing != _mavlinkSigning) {
+        _mavlinkSigning = signing;
+        emit mavlinkSigningChanged();
+    }
 
     bool newArmed = heartbeat.base_mode & MAV_MODE_FLAG_DECODE_POSITION_SAFETY;
 
@@ -4466,10 +4474,19 @@ void Vehicle::_errorMessageReceived(QString message)
 
 void Vehicle::sendSetupSigning()
 {
+    (void) sendSigningKey(SettingsManager::instance()->mavlinkSettings()->mavlink2SigningKey()->rawValue().toString());
+}
+
+QString Vehicle::sendSigningKey(const QString &key)
+{
+    if (armed()) {
+        return tr("Disarm the vehicle first. The vehicle does not accept signing changes while armed.");
+    }
+
     SharedLinkInterfacePtr sharedLink = vehicleLinkManager()->primaryLink().lock();
     if (!sharedLink) {
         qCDebug(VehicleLog) << Q_FUNC_INFO << "Primary Link Gone!";
-        return;
+        return tr("The vehicle is not connected.");
     }
 
     const mavlink_channel_t channel = static_cast<mavlink_channel_t>(sharedLink->mavlinkChannel());
@@ -4480,7 +4497,11 @@ void Vehicle::sendSetupSigning()
     target_system.sysid = id();
     target_system.compid = defaultComponentId();
 
-    MAVLinkSigning::createSetupSigning(channel, target_system, setup_signing);
+    // The new key goes in the payload; the message itself is signed with the key the link is using now,
+    // so a vehicle that already has the old key accepts the change. An empty key sends all zeros,
+    // which turns signing off on the vehicle.
+    const QByteArray keyBytes = key.toUtf8();
+    MAVLinkSigning::createSetupSigningForKey(target_system, keyBytes, setup_signing);
 
     mavlink_message_t msg;
     (void) mavlink_msg_setup_signing_encode_chan(MAVLinkProtocol::instance()->getSystemId(), MAVLinkProtocol::getComponentId(), channel, &msg, &setup_signing);
@@ -4489,6 +4510,9 @@ void Vehicle::sendSetupSigning()
     for (uint8_t i = 0; i < 2; ++i) {
         sendMessageOnLinkThreadSafe(sharedLink.get(), msg);
     }
+
+    qCDebug(VehicleLog) << "Sent SETUP_SIGNING to vehicle" << id() << (keyBytes.isEmpty() ? "(disable)" : "(new key)");
+    return QString();
 }
 
 /*---------------------------------------------------------------------------*/

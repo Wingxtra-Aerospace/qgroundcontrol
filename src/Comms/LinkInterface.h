@@ -43,7 +43,15 @@ public:
     void addVehicleReference() { ++_vehicleReferenceCount; }
     void removeVehicleReference();
     bool initMavlinkSigning();
-    void setSigningSignatureFailure(bool failure);
+
+    enum class SigningRx {
+        Accepted,               ///< A signed message passed verification
+        RejectedWrongKey,       ///< A signed message failed verification (different key)
+        RejectedUnsigned,       ///< An unsigned message was dropped because this side has a key
+        SignedWithoutLocalKey,  ///< A signed message arrived but this side has no key
+    };
+    /// Called by MAVLinkProtocol for signing related receive events. Shows a banner when messages keep getting rejected.
+    void reportSigningRx(SigningRx event);
 
 signals:
     void bytesReceived(LinkInterface *link, const QByteArray &data);
@@ -77,7 +85,12 @@ private:
     uint8_t _mavlinkChannel = std::numeric_limits<uint8_t>::max();
     bool _decodedFirstMavlinkPacket = false;
     int _vehicleReferenceCount = 0;
-    bool _signingSignatureFailure = false;
+    void _showSigningNotice(const QString &message);
+
+    int _signingRejectCount = 0;
+    qint64 _signingRejectWindowStartMs = 0;
+    qint64 _signingLastNoticeMs = 0;
+    bool _signingNoKeyNoticeShown = false;
 };
 
 typedef std::shared_ptr<LinkInterface> SharedLinkInterfacePtr;

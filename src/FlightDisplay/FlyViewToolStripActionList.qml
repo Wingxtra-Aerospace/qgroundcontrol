@@ -77,7 +77,8 @@ ToolStripActionList {
             property int _dispatchPayloadMode: _root._dispatchPlannerSettings ? _root._dispatchPlannerSettings.payloadMode : 0
             text:               qsTr("Winch")
             iconSource:         "/res/Gripper.svg"
-            visible:            _root._vehicleSupportsDispatchWinch && _dispatchPayloadMode === _root._dispatchPayloadPwmWinch
+            visible:            (_root._vehicleSupportsDispatchWinch && _dispatchPayloadMode === _root._dispatchPayloadPwmWinch) ||
+                                (_root._activeVehicle && _root._activeVehicle.winchController && _root._activeVehicle.winchController.bridgeConnected)
             enabled:            visible
             dropPanelComponent: _root._winchDropPanel
         },

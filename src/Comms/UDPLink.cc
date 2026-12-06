@@ -21,6 +21,18 @@
 #include <QtNetwork/QNetworkProxy>
 #include <QtNetwork/QUdpSocket>
 
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <mswsock.h>
+#ifndef SIO_UDP_CONNRESET
+#define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
+#endif
+#pragma comment(lib, "ws2_32.lib")
+#endif
+
 QGC_LOGGING_CATEGORY(UDPLinkLog, "qgc.comms.udplink")
 
 namespace {
@@ -349,6 +361,20 @@ void UDPWorker::connectLink()
         return;
     }
 
+#ifdef Q_OS_WIN
+    // Windows turns the ICMP "port unreachable" from a peer that has gone away (a companion service
+    // restarting, another GCS closing) into a receive error on this socket. That error used to stop
+    // all reading, cutting the link to the vehicle. Ask Windows not to report it.
+    {
+        BOOL reportConnReset = FALSE;
+        DWORD bytesReturned = 0;
+        if (WSAIoctl(static_cast<SOCKET>(_socket->socketDescriptor()), SIO_UDP_CONNRESET, &reportConnReset, sizeof(reportConnReset),
+                     nullptr, 0, &bytesReturned, nullptr, nullptr) != 0) {
+            qCWarning(UDPLinkLog) << "Could not disable UDP connection reset reporting:" << WSAGetLastError();
+        }
+    }
+#endif
+
     qCDebug(UDPLinkLog) << "Attempting to join multicast group:" << _multicastGroup.toString();
     const bool joinSuccess = _socket->joinMulticastGroup(_multicastGroup);
     if (!joinSuccess) {
@@ -427,11 +453,8 @@ void UDPWorker::_onSocketReadyRead()
         return;
     }
 
-    const qint64 byteCount = _socket->pendingDatagramSize();
-    if (byteCount <= 0) {
-        emit errorOccurred(tr("Could Not Read Data - No Data Available!"));
-        return;
-    }
+    // A pending "datagram" can be an error report (e.g. a peer that went away) with no data. Don't stop
+    // here: the loop below consumes it, otherwise readyRead never fires again and the link goes silent.
 
     QByteArray buffer;
     buffer.reserve(BUFFER_TRIGGER_SIZE);
@@ -440,7 +463,11 @@ void UDPWorker::_onSocketReadyRead()
     bool received = false;
     while (_socket->hasPendingDatagrams()) {
         const QNetworkDatagram datagramIn = _socket->receiveDatagram();
-        if (datagramIn.isNull() || datagramIn.data().isEmpty()) {
+        if (!datagramIn.isValid()) {
+            // Read failed (error report consumed); stop rather than spin, readyRead fires again for new data
+            break;
+        }
+        if (datagramIn.data().isEmpty()) {
             continue;
         }
 
@@ -642,5 +669,7 @@ void UDPLink::_writeBytes(const QByteArray& bytes)
 
 bool UDPLink::isSecureConnection() const
 {
-    return QGCDeviceInfo::isNetworkEthernet();
+    // The PC having a wired network port says nothing about the path to the vehicle (radio, Wi-Fi,
+    // Tailscale over the internet), so network links are never treated as secure.
+    return false;
 }

@@ -132,4 +132,24 @@ void createSetupSigning(mavlink_channel_t channel, mavlink_system_t target_syste
     }
 }
 
+/// Create a setup signing message carrying the secret derived from key (all zeros when key is empty,
+/// which tells the vehicle to turn signing off). Does not depend on the channel's current signing state.
+void createSetupSigningForKey(mavlink_system_t target_system, QByteArrayView key, mavlink_setup_signing_t &setup_signing)
+{
+    (void) memset(&setup_signing, 0, sizeof(setup_signing));
+    setup_signing.target_system = target_system.sysid;
+    setup_signing.target_component = target_system.compid;
+
+    mavlink_signing_t signing{};
+    _setSigningKey(&signing, key);
+    _setSigningTimestamp(&signing);
+    setup_signing.initial_timestamp = signing.timestamp;
+    (void) memcpy(setup_signing.secret_key, signing.secret_key, sizeof(setup_signing.secret_key));
+}
+
+bool channelSigningEnabled(mavlink_channel_t channel)
+{
+    return _getChannelSigning(channel) != nullptr;
+}
+
 } // namespace MAVLinkSigning

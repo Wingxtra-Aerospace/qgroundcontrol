@@ -166,6 +166,18 @@ void QGroundControlQmlGlobal::adminLock()
     }
 }
 
+QString QGroundControlQmlGlobal::generateSigningKey()
+{
+    // Unambiguous characters only (no 0/O, 1/l/I) so the key can be read out and typed in by hand
+    static const QString alphabet = QStringLiteral("ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789");
+    QString key;
+    key.reserve(32);
+    for (int i = 0; i < 32; ++i) {
+        key.append(alphabet.at(QRandomGenerator::system()->bounded(alphabet.size())));
+    }
+    return key;
+}
+
 QString QGroundControlQmlGlobal::adminChangePassword(const QString &currentPassword, const QString &newPassword)
 {
     if (adminLockoutSeconds() > 0) {
