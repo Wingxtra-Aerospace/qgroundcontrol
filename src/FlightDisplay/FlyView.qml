@@ -262,6 +262,9 @@ Item {
             property bool _iconShown: QGroundControl.videoManager.hasVideo &&
                                       !QGroundControl.videoManager.fullScreen &&
                                       !_showVideoWidget
+            // The hidden small window holds the map (or 3D view) when the video has been swapped to full screen
+            property bool _restoresMap: _pipView._pipOrWindowItem !== undefined && _pipView._pipOrWindowItem !== null &&
+                                        _pipView._pipOrWindowItem !== videoControl
             property bool _hovered: openVideoMouseArea.containsMouse && !ScreenTools.isMobile
             property bool _pressed: openVideoMouseArea.pressed
 
@@ -308,7 +311,8 @@ Item {
                 width:                  parent.width * 0.56
                 height:                 width
                 sourceSize.height:      height
-                source:                 "/qmlimages/camera_video.svg"
+                // Show what the button brings back: the map when video is full screen, the camera otherwise
+                source:                 openVideoButton._restoresMap ? "/qmlimages/map_view.svg" : "/qmlimages/camera_video.svg"
                 fillMode:               Image.PreserveAspectFit
                 color:                  openVideoButton._hovered ? "#F4FBFF" : "#E8F4FF"
             }

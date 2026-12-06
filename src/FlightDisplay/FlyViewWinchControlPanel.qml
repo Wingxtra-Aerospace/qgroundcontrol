@@ -29,7 +29,15 @@ ColumnLayout {
                                              _dispatchPlannerSettings.winchRetractPwm >= 500 && _dispatchPlannerSettings.winchRetractPwm <= 2500
     readonly property bool _pauseConfigured: _dispatchPlannerSettings.winchPausePwm >= 500 && _dispatchPlannerSettings.winchPausePwm <= 2500
 
+    readonly property bool _holdMode:        _dispatchPlannerSettings.winchHoldToRunMode
+    readonly property bool _holdControlsEnabled: _winchConfigured
+    // Neutral used on release: configured Pause PWM, otherwise midpoint of Lower/Retract
+    readonly property int  _holdNeutralPwm:  _pauseConfigured
+                                             ? _dispatchPlannerSettings.winchPausePwm
+                                             : Math.round((_dispatchPlannerSettings.winchLowerPwm + _dispatchPlannerSettings.winchRetractPwm) / 2)
+
     property string _statusText: qsTr("Send direct servo PWM commands to test the winch.")
+    property bool   _holdActive: false
 
     Settings {
         id:         _dispatchPlannerSettings
@@ -40,6 +48,31 @@ ColumnLayout {
         property int winchLowerPwm:      0
         property int winchRetractPwm:    0
         property int winchPausePwm:      0
+        property bool winchHoldToRunMode: false
+    }
+
+    // Hold-to-run: drive the winch while the button is held, return to pause (neutral) on release
+    function _handleHoldPressedChanged(pressed, pwmValue, actionText) {
+        if (!_holdMode) {
+            return
+        }
+        if (pressed) {
+            if (!_holdControlsEnabled) {
+                return
+            }
+            _holdActive = true
+            _sendWinchCommand(pwmValue, actionText)
+        } else if (_holdActive) {
+            _holdActive = false
+            _sendWinchCommand(_holdNeutralPwm, qsTr("Pause"))
+        }
+    }
+
+    Component.onDestruction: {
+        // Never leave the winch running if the panel closes while a button is held
+        if (_holdActive && _activeVehicle && _winchConfigured) {
+            _activeVehicle.sendServoAction(_dispatchPlannerSettings.winchServoOutput, _holdNeutralPwm)
+        }
     }
 
     function _sendWinchCommand(pwmValue, actionText) {
@@ -84,7 +117,24 @@ ColumnLayout {
         wrapMode:               Text.WordWrap
         visible:                _winchConfigured && !_pauseConfigured
         color:                  QGroundControl.globalPalette.warningText
-        text:                   qsTr("Pause is disabled until Pause Winch PWM is configured in the Dispatch leaflet.")
+        text:                   _holdMode
+                                ? qsTr("Pause Winch PWM is not set; releasing a button will send %1 PWM (midpoint of Lower and Retract) as neutral.").arg(_holdNeutralPwm)
+                                : qsTr("Pause is disabled until Pause Winch PWM is configured in the Dispatch leaflet.")
+    }
+
+    QGCCheckBoxSlider {
+        Layout.fillWidth:   true
+        text:               qsTr("Hold-to-run mode")
+        checked:            _dispatchPlannerSettings.winchHoldToRunMode
+        onClicked:          _dispatchPlannerSettings.winchHoldToRunMode = checked
+    }
+
+    QGCLabel {
+        Layout.fillWidth:       true
+        wrapMode:               Text.WordWrap
+        visible:                _holdMode
+        text:                   qsTr("Press and hold Lower or Retract to run the winch. Releasing returns it to Pause.")
+        horizontalAlignment:    Text.AlignHCenter
     }
 
     RowLayout {
@@ -94,20 +144,23 @@ ColumnLayout {
         QGCButton {
             Layout.fillWidth:   true
             text:               qsTr("Lower")
-            enabled:            root._winchConfigured
-            onClicked:          root._sendWinchCommand(_dispatchPlannerSettings.winchLowerPwm, qsTr("Lower"))
+            enabled:            root._holdMode ? root._holdControlsEnabled : root._winchConfigured
+            onClicked:          if (!root._holdMode) root._sendWinchCommand(_dispatchPlannerSettings.winchLowerPwm, qsTr("Lower"))
+            onPressedChanged:   root._handleHoldPressedChanged(pressed, _dispatchPlannerSettings.winchLowerPwm, qsTr("Lower"))
         }
 
         QGCButton {
             Layout.fillWidth:   true
             text:               qsTr("Retract")
-            enabled:            root._winchConfigured
-            onClicked:          root._sendWinchCommand(_dispatchPlannerSettings.winchRetractPwm, qsTr("Retract"))
+            enabled:            root._holdMode ? root._holdControlsEnabled : root._winchConfigured
+            onClicked:          if (!root._holdMode) root._sendWinchCommand(_dispatchPlannerSettings.winchRetractPwm, qsTr("Retract"))
+            onPressedChanged:   root._handleHoldPressedChanged(pressed, _dispatchPlannerSettings.winchRetractPwm, qsTr("Retract"))
         }
 
         QGCButton {
             Layout.fillWidth:   true
             text:               qsTr("Pause")
+            visible:            !root._holdMode     // release already pauses in hold-to-run mode
             enabled:            root._winchConfigured && root._pauseConfigured
             onClicked:          root._sendWinchCommand(_dispatchPlannerSettings.winchPausePwm, qsTr("Pause"))
         }

@@ -104,7 +104,16 @@ SettingsPage {
             Layout.fillWidth:   true
             text:               qsTr("Low Latency Mode")
             fact:               _videoSettings.lowLatencyMode
-            visible:            !_videoAutoStreamConfig && _isStreamSource && fact.visible && _isGST
+            // Applies to camera auto-configured streams too, so keep it reachable
+            visible:            (_isStreamSource || _videoAutoStreamConfig) && fact.visible && _isGST
+        }
+
+        LabelledFactComboBox {
+            Layout.fillWidth:   true
+            label:              qsTr("RTSP transport")
+            fact:               _videoSettings.rtspTransport
+            indexModel:         false
+            visible:            _isGST && (_isRTSP || _videoAutoStreamConfig)
         }
 
         LabelledFactComboBox {
@@ -113,6 +122,51 @@ SettingsPage {
             fact:               _videoSettings.forceVideoDecoder
             visible:            fact.visible
             indexModel:         false
+        }
+    }
+
+    SettingsGroupLayout {
+        Layout.fillWidth:   true
+        heading:            qsTr("Secondary Video")
+        headingDescription: qsTr("Show a second stream at the same time, e.g. the IR channel of an EO/IR gimbal. A MAVLink thermal stream, when the camera advertises one, takes priority.")
+        visible:            _isGST && !_videoSourceDisabled
+
+        FactCheckBoxSlider {
+            Layout.fillWidth:   true
+            text:               qsTr("Enable secondary video")
+            fact:               _videoSettings.secondaryVideoEnabled
+        }
+
+        LabelledFactTextField {
+            Layout.fillWidth:           true
+            textFieldPreferredWidth:    _urlFieldWidth
+            label:                      qsTr("Secondary URL")
+            fact:                       _videoSettings.secondaryVideoUrl
+            enabled:                    _videoSettings.secondaryVideoEnabled.rawValue
+        }
+
+        QGCLabel {
+            Layout.fillWidth:   true
+            wrapMode:           Text.WordWrap
+            font.pointSize:     ScreenTools.smallFontPointSize
+            text:               qsTr("Use a full URL: rtsp://ip:port/path, udp://0.0.0.0:port (H.264), udp265://0.0.0.0:port, mpegts://0.0.0.0:port or tcp://ip:port. UDP ports must differ from the main stream.")
+        }
+
+        LabelledFactComboBox {
+            Layout.fillWidth:   true
+            label:              qsTr("Layout")
+            fact:               _videoSettings.secondaryVideoMode
+            indexModel:         false
+            enabled:            _videoSettings.secondaryVideoEnabled.rawValue
+        }
+
+        QGCLabel {
+            Layout.fillWidth:   true
+            visible:            _videoSettings.secondaryVideoEnabled.rawValue
+            text:               _videoManager.secondaryVideoManual
+                                ? (_videoManager.secondaryDecoding ? qsTr("Status: Streaming") : qsTr("Status: Waiting for stream"))
+                                : (_videoManager.hasThermal ? qsTr("Status: Using MAVLink thermal stream instead")
+                                                            : qsTr("Status: Enter a URL"))
         }
     }
 

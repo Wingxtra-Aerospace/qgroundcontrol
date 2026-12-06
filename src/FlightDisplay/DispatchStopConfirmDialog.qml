@@ -58,6 +58,7 @@ Item {
     property var _dialogInstance:                            null
     property var _dismissedPromptKeys:                       ({})
     property int _manualWinchStage:                          _manualWinchStageIdle
+    property bool _manualWinchHoldActive:                    false
     property int _autoWinchState:                            _autoWinchStateIdle
     property var _payloadSequenceVehicle:                    null
     property int _payloadContinueSequence:                   -1
@@ -81,6 +82,8 @@ Item {
         property int winchServoOutput:   0
         property int winchLowerPwm:      0
         property int winchRetractPwm:    0
+        property int winchPausePwm:      0
+        property bool winchHoldToRunMode: false
         property real winchLowerTimeSecs:   3
         property real winchRetractTimeSecs: 3
     }
@@ -303,6 +306,58 @@ Item {
                     lowerWinch ? _dispatchPlannerSettings.winchLowerPwm : _dispatchPlannerSettings.winchRetractPwm)
     }
 
+    function _winchPauseConfigured() {
+        return _dispatchPlannerSettings.winchPausePwm >= 500 && _dispatchPlannerSettings.winchPausePwm <= 2500
+    }
+
+    function _winchHoldMode() {
+        return _dispatchPlannerSettings.winchHoldToRunMode
+    }
+
+    function _winchHoldControlsEnabled() {
+        return _winchServoConfigured()
+    }
+
+    // Neutral used on release: configured Pause PWM, otherwise midpoint of Lower/Retract
+    function _winchHoldNeutralPwm() {
+        return _winchPauseConfigured()
+                ? _dispatchPlannerSettings.winchPausePwm
+                : Math.round((_dispatchPlannerSettings.winchLowerPwm + _dispatchPlannerSettings.winchRetractPwm) / 2)
+    }
+
+    function _sendWinchPause() {
+        const targetVehicle = _payloadSequenceVehicle ? _payloadSequenceVehicle : _activeVehicle
+        if (!targetVehicle || !_winchHoldControlsEnabled()) {
+            return
+        }
+        targetVehicle.sendServoAction(_dispatchPlannerSettings.winchServoOutput, _winchHoldNeutralPwm())
+    }
+
+    // Hold-to-run: run the winch while held, return to pause (neutral) on release
+    function _handleManualHoldPressedChanged(pressed, lowerWinch) {
+        if (!_winchHoldMode() || !_isManualWinchStop()) {
+            return
+        }
+        if (pressed) {
+            if (!_winchHoldControlsEnabled()) {
+                return
+            }
+            _manualWinchHoldActive = true
+            _sendWinchServoAction(lowerWinch)
+            _manualWinchStage = lowerWinch ? _manualWinchStageLowered : _manualWinchStageRetracted
+        } else if (_manualWinchHoldActive) {
+            _manualWinchHoldActive = false
+            _sendWinchPause()
+        }
+    }
+
+    function _releaseManualWinchHold() {
+        if (_manualWinchHoldActive) {
+            _manualWinchHoldActive = false
+            _sendWinchPause()
+        }
+    }
+
     function _stopModeForRole(stopRole) {
         if (stopRole === "pickup") {
             return _dispatchPlannerSettings.pickupStopMode === _dispatchStopModeAuto ? _dispatchStopModeAuto : _dispatchStopModeConfirm
@@ -373,6 +428,7 @@ Item {
     }
 
     function _clearPromptState() {
+        _releaseManualWinchHold()
         autoWinchLowerTimer.stop()
         autoWinchRetractTimer.stop()
         autoWinchCloseTimer.stop()
@@ -571,6 +627,7 @@ Item {
 
         _dialogInstance = dialog
         dialog.closed.connect(function() {
+            _releaseManualWinchHold()
             if (_dialogInstance === dialog) {
                 if (!dialog.closedByAction && dialog.promptKey.length > 0) {
                     _dismissedPromptKeys[dialog.promptKey] = true
@@ -831,16 +888,41 @@ Item {
                     QGCButton {
                         Layout.fillWidth:   true
                         text:               qsTr("Lower Winch")
-                        enabled:            dispatchStopRoot._winchServoConfigured() && dispatchStopRoot._manualWinchStage === dispatchStopRoot._manualWinchStageIdle
-                        onClicked:          dispatchStopRoot._sendManualLowerWinch()
+                        enabled:            dispatchStopRoot._winchHoldMode()
+                                            ? dispatchStopRoot._winchHoldControlsEnabled()
+                                            : dispatchStopRoot._winchServoConfigured() && dispatchStopRoot._manualWinchStage === dispatchStopRoot._manualWinchStageIdle
+                        onClicked:          if (!dispatchStopRoot._winchHoldMode()) dispatchStopRoot._sendManualLowerWinch()
+                        onPressedChanged:   dispatchStopRoot._handleManualHoldPressedChanged(pressed, true)
                     }
 
                     QGCButton {
                         Layout.fillWidth:   true
                         text:               qsTr("Retract Winch")
-                        enabled:            dispatchStopRoot._winchServoConfigured() && dispatchStopRoot._manualWinchStage === dispatchStopRoot._manualWinchStageLowered
-                        onClicked:          dispatchStopRoot._sendManualRetractWinch()
+                        enabled:            dispatchStopRoot._winchHoldMode()
+                                            ? dispatchStopRoot._winchHoldControlsEnabled()
+                                            : dispatchStopRoot._winchServoConfigured() && dispatchStopRoot._manualWinchStage === dispatchStopRoot._manualWinchStageLowered
+                        onClicked:          if (!dispatchStopRoot._winchHoldMode()) dispatchStopRoot._sendManualRetractWinch()
+                        onPressedChanged:   dispatchStopRoot._handleManualHoldPressedChanged(pressed, false)
                     }
+                }
+
+                QGCCheckBoxSlider {
+                    Layout.fillWidth:   true
+                    visible:            dispatchStopRoot._isManualWinchStop() && !dispatchStopRoot._abortSequenceActive()
+                    enabled:            !dispatchStopRoot._manualWinchHoldActive
+                    text:               qsTr("Hold-to-run mode")
+                    checked:            _dispatchPlannerSettings.winchHoldToRunMode
+                    onClicked:          _dispatchPlannerSettings.winchHoldToRunMode = checked
+                }
+
+                QGCLabel {
+                    Layout.fillWidth:       true
+                    wrapMode:               Text.WordWrap
+                    visible:                dispatchStopRoot._isManualWinchStop() && dispatchStopRoot._winchHoldMode() && !dispatchStopRoot._abortSequenceActive()
+                    color:                  dispatchStopRoot._winchPauseConfigured() ? popupPal.text : popupPal.warningText
+                    text:                   dispatchStopRoot._winchPauseConfigured()
+                                            ? qsTr("Press and hold Lower or Retract to run the winch. Releasing returns it to Pause.")
+                                            : qsTr("Press and hold Lower or Retract to run the winch. Pause Winch PWM is not set; releasing sends %1 PWM (midpoint of Lower and Retract) as neutral.").arg(dispatchStopRoot._winchHoldNeutralPwm())
                 }
 
                 QGCLabel {

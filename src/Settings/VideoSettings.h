@@ -35,6 +35,10 @@ public:
     DEFINE_SETTINGFACT(disableWhenDisarmed)
     DEFINE_SETTINGFACT(lowLatencyMode)
     DEFINE_SETTINGFACT(forceVideoDecoder)
+    DEFINE_SETTINGFACT(secondaryVideoEnabled)
+    DEFINE_SETTINGFACT(secondaryVideoUrl)
+    DEFINE_SETTINGFACT(secondaryVideoMode)
+    DEFINE_SETTINGFACT(rtspTransport)
 
     Q_PROPERTY(bool     streamConfigured        READ streamConfigured       NOTIFY streamConfiguredChanged)
     Q_PROPERTY(QString  rtspVideoSource         READ rtspVideoSource        CONSTANT)

@@ -485,9 +485,9 @@ Item {
                 opacity:                enabled ? 1 : 0.6
 
                 property var modeOptions: [
-                    { modeKey: "free",   text: qsTr("Free Pan"),  iconSource: "/qmlimages/MapType.svg" },
-                    { modeKey: "auto",   text: qsTr("Auto Pan"),  iconSource: "/qmlimages/TrackingIcon.svg" },
-                    { modeKey: "follow", text: qsTr("Following"), iconSource: "/qmlimages/MapCenter.svg" }
+                    { modeKey: "free",   shortText: qsTr("Free"),  text: qsTr("Free Pan"),  iconSource: "/qmlimages/MapType.svg" },
+                    { modeKey: "auto",   shortText: qsTr("Auto"),  text: qsTr("Auto Pan"),  iconSource: "/qmlimages/MapCenter.svg" },
+                    { modeKey: "follow", shortText: qsTr("Track"), text: qsTr("Following"), iconSource: "/qmlimages/TrackingIcon.svg" }
                 ]
 
                 Repeater {
@@ -502,14 +502,25 @@ Item {
                         border.width: index < (panModeRepeater.count - 1) ? 1 : 0
                         border.color: qgcPal.groupBorder
 
-                        QGCColoredImage {
-                            anchors.centerIn:   parent
-                            width:              ScreenTools.defaultFontPixelHeight * 1.05
-                            height:             width
-                            sourceSize.height:  height
-                            source:             modelData.iconSource
-                            fillMode:           Image.PreserveAspectFit
-                            color:              (_sharedViewPanMode === modelData.modeKey) ? qgcPal.buttonHighlightText : qgcPal.buttonText
+                        RowLayout {
+                            anchors.centerIn: parent
+                            spacing:          ScreenTools.defaultFontPixelWidth * 0.35
+
+                            QGCColoredImage {
+                                Layout.preferredWidth:  ScreenTools.defaultFontPixelHeight * 0.9
+                                Layout.preferredHeight: ScreenTools.defaultFontPixelHeight * 0.9
+                                sourceSize.height:  height
+                                source:             modelData.iconSource
+                                fillMode:           Image.PreserveAspectFit
+                                color:              (_sharedViewPanMode === modelData.modeKey) ? qgcPal.buttonHighlightText : qgcPal.buttonText
+                            }
+
+                            QGCLabel {
+                                Layout.alignment:    Qt.AlignVCenter
+                                text:                modelData.shortText
+                                font.pointSize:      ScreenTools.smallFontPointSize
+                                color:               (_sharedViewPanMode === modelData.modeKey) ? qgcPal.buttonHighlightText : qgcPal.buttonText
+                            }
                         }
 
                         MouseArea {
@@ -519,7 +530,6 @@ Item {
                             hoverEnabled:   !ScreenTools.isMobile
                             onClicked: {
                                 _applyPanModeToAllViews(modelData.modeKey)
-                                dismissViewControlsPopup()
                             }
                         }
 

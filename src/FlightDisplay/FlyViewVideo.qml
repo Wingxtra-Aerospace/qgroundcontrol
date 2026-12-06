@@ -257,4 +257,132 @@ Item {
         id: obstacleDistance
         showText: pipState.state === pipState.fullState
     }
+
+    //-- Secondary video layout switch (PIP -> Swapped -> Side by Side -> Hidden)
+    QGCButton {
+        id:                         secondaryLayoutButton
+        // Follows the picture-in-picture: below it when there is room, otherwise above it
+        x:                          Math.max(0, Math.min(_root.width - width, videoStreaming._pipLeft))
+        y:                          (videoStreaming._pipTop + videoStreaming._pipHeight + _gap + height <= _root.height)
+                                    ? videoStreaming._pipTop + videoStreaming._pipHeight + _gap
+                                    : videoStreaming._pipTop - height - _gap
+
+        property real _gap: ScreenTools.defaultFontPixelHeight * 0.5
+        visible:                    QGroundControl.videoManager.secondaryVideoManual &&
+                                    videoStreaming.visible &&
+                                    pipState.state === pipState.fullState
+        heightFactor:               0.3
+        pointSize:                  ScreenTools.smallFontPointSize
+        opacity:                    0.85
+        text:                       qsTr("2nd video: %1").arg(_secondaryModeFact.enumStringValue)
+
+        property var _secondaryModeFact: QGroundControl.settingsManager.videoSettings.secondaryVideoMode
+
+        onClicked: _secondaryModeFact.rawValue = (_secondaryModeFact.rawValue + 1) % 4
+    }
+
+    //-- Picture-in-picture move area (drag the picture to move it, double-click to return it to the default position)
+    MouseArea {
+        id:                 pipMoveArea
+        x:                  videoStreaming._pipLeft
+        y:                  videoStreaming._pipTop
+        width:              videoStreaming.pipWidth
+        height:             videoStreaming._pipHeight
+        visible:            pipResizeGrip.visible
+        hoverEnabled:       true
+        preventStealing:    true
+        cursorShape:        pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+
+        property real _offsetX: 0
+        property real _offsetY: 0
+
+        onPressed: (mouse) => {
+            const p = mapToItem(_root, mouse.x, mouse.y)
+            _offsetX = p.x - videoStreaming._pipLeft
+            _offsetY = p.y - videoStreaming._pipTop
+        }
+        onPositionChanged: (mouse) => {
+            if (!pressed) {
+                return
+            }
+            const p = mapToItem(_root, mouse.x, mouse.y)
+            videoStreaming.setPipPosition(p.x - _offsetX, p.y - _offsetY)
+        }
+        onDoubleClicked: videoStreaming.resetPipPosition()
+
+        // Subtle outline while hovering/dragging so it's clear the picture can be moved
+        Rectangle {
+            anchors.fill:   parent
+            color:          "transparent"
+            border.color:   "#B0FFFFFF"
+            border.width:   pipMoveArea.containsMouse || pipMoveArea.pressed ? 2 : 0
+        }
+    }
+
+    //-- Picture-in-picture resize grip (drag to resize, double-click to reset)
+    Item {
+        id:         pipResizeGrip
+        width:      ScreenTools.defaultFontPixelHeight * 1.6
+        height:     width
+        x:          videoStreaming._pipLeft + videoStreaming.pipWidth - width
+        y:          videoStreaming._pipTop + videoStreaming._pipHeight - height
+        visible:    videoStreaming.visible && videoStreaming.pipActive &&
+                    pipState.state === pipState.fullState && !videoStreaming.useSmallFont
+
+        Rectangle {
+            anchors.fill:   parent
+            color:          Qt.rgba(0, 0, 0, gripMouseArea.containsMouse || gripMouseArea.pressed ? 0.6 : 0.35)
+            radius:         ScreenTools.defaultFontPixelWidth * 0.3
+        }
+
+        // Diagonal grip lines in the bottom-right corner
+        Canvas {
+            anchors.fill:       parent
+            anchors.margins:    parent.width * 0.2
+            onPaint: {
+                var ctx = getContext("2d")
+                ctx.reset()
+                ctx.strokeStyle = "white"
+                ctx.lineWidth = Math.max(1, width * 0.09)
+                for (var i = 1; i <= 3; i++) {
+                    var o = width * i / 3
+                    ctx.beginPath()
+                    ctx.moveTo(width, height - o)
+                    ctx.lineTo(width - o, height)
+                    ctx.stroke()
+                }
+            }
+        }
+
+        MouseArea {
+            id:                 gripMouseArea
+            anchors.fill:       parent
+            hoverEnabled:       true
+            preventStealing:    true
+            cursorShape:        Qt.SizeFDiagCursor
+
+            property real _startX:      0
+            property real _startY:      0
+            property real _startHeight: 0
+            property real _aspect:      1
+
+            onPressed: (mouse) => {
+                const p = mapToItem(_root, mouse.x, mouse.y)
+                _startX = p.x
+                _startY = p.y
+                _startHeight = videoStreaming._pipHeight
+                _aspect = videoStreaming._pipHeight > 0 ? videoStreaming.pipWidth / videoStreaming._pipHeight : 1
+            }
+            onPositionChanged: (mouse) => {
+                if (!pressed) {
+                    return
+                }
+                const p = mapToItem(_root, mouse.x, mouse.y)
+                // Follow whichever drag direction grows/shrinks the box more, keeping aspect ratio
+                const dh = Math.abs(p.y - _startY) > Math.abs((p.x - _startX) / _aspect) ? (p.y - _startY) : (p.x - _startX) / _aspect
+                videoStreaming.setPipHeight(_startHeight + dh)
+            }
+            onDoubleClicked: videoStreaming.resetPipSize()
+        }
+    }
 }

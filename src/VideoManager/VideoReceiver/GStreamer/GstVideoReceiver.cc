@@ -681,18 +681,41 @@ GstElement *GstVideoReceiver::_makeSource(const QString &input)
                 break;
             }
 
-            const bool tailscaleTransport = isLikelyTailscaleHost(sourceUrl.host());
+            const bool tailscaleHost = isLikelyTailscaleHost(sourceUrl.host());
+
+            int lowerTransport = 0;
+            switch (rtspTransport()) {
+            case 1:
+                lowerTransport = GST_RTSP_LOWER_TRANS_UDP;
+                break;
+            case 2:
+                lowerTransport = GST_RTSP_LOWER_TRANS_TCP;
+                break;
+            default:
+                lowerTransport = tailscaleHost ? GST_RTSP_LOWER_TRANS_TCP : 0;
+                break;
+            }
+
+            // Low latency: TCP delivers packets in order, so the jitterbuffer only adds delay -> 0 ms.
+            // UDP can reorder packets, so keep a small reorder window to avoid smeared frames.
+            // In both cases never let the buffer grow beyond that.
+            guint rtspLatencyMs = tailscaleHost ? 80 : 25;
+            if (lowLatency()) {
+                rtspLatencyMs = (lowerTransport == GST_RTSP_LOWER_TRANS_TCP) ? 0 : 40;
+            }
             g_object_set(source,
                          "location", input.toUtf8().constData(),
-                         "latency", tailscaleTransport ? 80 : 25,
+                         "latency", rtspLatencyMs,
+                         "drop-on-latency", lowLatency() ? TRUE : FALSE,
                          nullptr);
 
-            if (tailscaleTransport) {
-                qCDebug(GstVideoReceiverLog) << "Using RTSP-over-TCP transport for Tailscale host" << sourceUrl.host();
+            if (lowerTransport != 0) {
                 g_object_set(source,
-                             "protocols", GST_RTSP_LOWER_TRANS_TCP,
+                             "protocols", lowerTransport,
                              nullptr);
             }
+            qCDebug(GstVideoReceiverLog) << "RTSP" << sourceUrl.host() << "latency" << rtspLatencyMs
+                                         << "transport" << (lowerTransport == GST_RTSP_LOWER_TRANS_TCP ? "TCP" : (lowerTransport == GST_RTSP_LOWER_TRANS_UDP ? "UDP" : "auto"));
         } else if (isTcpMPEGTS) {
             source = gst_element_factory_make("tcpclientsrc", "source");
             if (!source) {

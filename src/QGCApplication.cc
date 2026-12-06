@@ -574,7 +574,7 @@ QQuickWindow *QGCApplication::mainRootWindow()
 void QGCApplication::showVehicleConfig()
 {
     if (_rootQmlObject()) {
-      QMetaObject::invokeMethod(_rootQmlObject(), "showVehicleConfig");
+      QMetaObject::invokeMethod(_rootQmlObject(), "showVehicleConfigFromApp");
     }
 }
 

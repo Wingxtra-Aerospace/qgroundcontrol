@@ -60,11 +60,145 @@
 
 #include <QtCore/QSettings>
 #include <QtCore/QLineF>
+#include <QtCore/QCryptographicHash>
+#include <QtCore/QDateTime>
+#include <QtCore/QRandomGenerator>
+#include <QtNetwork/QPasswordDigestor>
 
 QGC_LOGGING_CATEGORY(GuidedActionsControllerLog, "GuidedActionsControllerLog")
 
 QGeoCoordinate QGroundControlQmlGlobal::_coord = QGeoCoordinate(0.0,0.0);
 double QGroundControlQmlGlobal::_zoom = 2;
+
+bool   QGroundControlQmlGlobal::_adminUnlocked       = false;
+int    QGroundControlQmlGlobal::_adminFailedAttempts = 0;
+qint64 QGroundControlQmlGlobal::_adminLockoutUntilMs = 0;
+
+namespace {
+
+// Admin password storage: only a salted PBKDF2-SHA256 hash is ever stored.
+constexpr const char *kAdminSettingsGroup   = "AdminAccess";
+constexpr const char *kAdminSaltKey         = "salt";
+constexpr const char *kAdminHashKey         = "hash";
+constexpr int         kAdminPbkdf2Rounds    = 100000;
+constexpr int         kAdminHashBytes       = 32;
+constexpr int         kAdminMaxAttempts     = 5;
+constexpr int         kAdminLockoutMs       = 30 * 1000;
+constexpr int         kAdminMinPasswordLen  = 6;
+
+// Built-in default admin password (hash only). Used until an admin sets a new one on this laptop.
+constexpr const char *kAdminDefaultSaltHex  = "660ea3b4536a46dbeee30245d27f59dc";
+constexpr const char *kAdminDefaultHashHex  = "082c7643eec0d610977d5e8507c2342006e3fd9e7e49cfa973c806059be20d5f";
+
+QByteArray adminDeriveHash(const QString &password, const QByteArray &salt)
+{
+    return QPasswordDigestor::deriveKeyPbkdf2(QCryptographicHash::Sha256, password.toUtf8(), salt, kAdminPbkdf2Rounds, kAdminHashBytes);
+}
+
+bool adminConstantTimeEquals(const QByteArray &a, const QByteArray &b)
+{
+    if (a.size() != b.size() || a.isEmpty()) {
+        return false;
+    }
+    unsigned char diff = 0;
+    for (qsizetype i = 0; i < a.size(); i++) {
+        diff |= static_cast<unsigned char>(a.at(i) ^ b.at(i));
+    }
+    return diff == 0;
+}
+
+} // namespace
+
+bool QGroundControlQmlGlobal::adminUsingDefaultPassword() const
+{
+    QSettings settings;
+    settings.beginGroup(kAdminSettingsGroup);
+    return settings.value(kAdminHashKey).toString().isEmpty();
+}
+
+int QGroundControlQmlGlobal::adminLockoutSeconds() const
+{
+    const qint64 remaining = _adminLockoutUntilMs - QDateTime::currentMSecsSinceEpoch();
+    return remaining > 0 ? static_cast<int>((remaining + 999) / 1000) : 0;
+}
+
+bool QGroundControlQmlGlobal::_adminCheckPassword(const QString &password) const
+{
+    QSettings settings;
+    settings.beginGroup(kAdminSettingsGroup);
+    QByteArray salt = QByteArray::fromHex(settings.value(kAdminSaltKey).toString().toLatin1());
+    QByteArray hash = QByteArray::fromHex(settings.value(kAdminHashKey).toString().toLatin1());
+    if (salt.isEmpty() || hash.isEmpty()) {
+        salt = QByteArray::fromHex(kAdminDefaultSaltHex);
+        hash = QByteArray::fromHex(kAdminDefaultHashHex);
+    }
+    return adminConstantTimeEquals(adminDeriveHash(password, salt), hash);
+}
+
+bool QGroundControlQmlGlobal::adminUnlock(const QString &password)
+{
+    if (adminLockoutSeconds() > 0) {
+        return false;
+    }
+
+    if (_adminCheckPassword(password)) {
+        _adminFailedAttempts = 0;
+        if (!_adminUnlocked) {
+            _adminUnlocked = true;
+            emit adminUnlockedChanged();
+        }
+        return true;
+    }
+
+    if (++_adminFailedAttempts >= kAdminMaxAttempts) {
+        _adminFailedAttempts = 0;
+        _adminLockoutUntilMs = QDateTime::currentMSecsSinceEpoch() + kAdminLockoutMs;
+        emit adminLockoutChanged();
+    }
+    return false;
+}
+
+void QGroundControlQmlGlobal::adminLock()
+{
+    if (_adminUnlocked) {
+        _adminUnlocked = false;
+        emit adminUnlockedChanged();
+    }
+}
+
+QString QGroundControlQmlGlobal::adminChangePassword(const QString &currentPassword, const QString &newPassword)
+{
+    if (adminLockoutSeconds() > 0) {
+        return tr("Too many wrong attempts. Try again in %1 s.").arg(adminLockoutSeconds());
+    }
+    if (!_adminCheckPassword(currentPassword)) {
+        if (++_adminFailedAttempts >= kAdminMaxAttempts) {
+            _adminFailedAttempts = 0;
+            _adminLockoutUntilMs = QDateTime::currentMSecsSinceEpoch() + kAdminLockoutMs;
+            emit adminLockoutChanged();
+        }
+        return tr("Current password is incorrect.");
+    }
+    if (newPassword.length() < kAdminMinPasswordLen) {
+        return tr("New password must be at least %1 characters.").arg(kAdminMinPasswordLen);
+    }
+
+    QByteArray salt(16, Qt::Uninitialized);
+    for (qsizetype i = 0; i < salt.size(); i++) {
+        salt[i] = static_cast<char>(QRandomGenerator::system()->bounded(256));
+    }
+
+    QSettings settings;
+    settings.beginGroup(kAdminSettingsGroup);
+    settings.setValue(kAdminSaltKey, QString::fromLatin1(salt.toHex()));
+    settings.setValue(kAdminHashKey, QString::fromLatin1(adminDeriveHash(newPassword, salt).toHex()));
+    settings.endGroup();
+    settings.sync();
+
+    _adminFailedAttempts = 0;
+    emit adminPasswordChanged();
+    return QString();
+}
 
 static QObject* screenToolsControllerSingletonFactory(QQmlEngine*, QJSEngine*)
 {

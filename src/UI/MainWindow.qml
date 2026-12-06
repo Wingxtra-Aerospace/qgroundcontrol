@@ -347,24 +347,185 @@ ApplicationWindow {
         toolDrawer.visible      = true
     }
 
+    //-------------------------------------------------------------------------
+    // Admin access: Vehicle Configuration and Analyze Tools need the admin password
+
+    // Runs grantedCallback right away if admin access is unlocked, otherwise after a successful sign in
+    function requireAdmin(grantedCallback) {
+        if (QGroundControl.adminUnlocked) {
+            grantedCallback()
+            return
+        }
+        _dismissFlyViewControlsPopup()
+        adminSignInDialogComponent.createObject(mainWindow, { grantedCallback: grantedCallback }).open()
+    }
+
+    function showAdminChangePasswordDialog() {
+        adminChangePasswordDialogComponent.createObject(mainWindow).open()
+    }
+
+    Timer {
+        id:         adminAutoLockTimer
+        interval:   10 * 60 * 1000
+        onTriggered: QGroundControl.adminLock()
+    }
+
     function showAnalyzeTool() {
-        showTool(qsTr("Analyze Tools"), "qrc:/qml/QGroundControl/AnalyzeView/AnalyzeView.qml", "/qmlimages/Analyze.svg")
+        requireAdmin(function() {
+            showTool(qsTr("Analyze Tools"), "qrc:/qml/QGroundControl/AnalyzeView/AnalyzeView.qml", "/qmlimages/Analyze.svg")
+        })
     }
 
     function showVehicleConfig() {
-        showTool(qsTr("Vehicle Configuration"), "qrc:/qml/QGroundControl/VehicleSetup/SetupView.qml", "/qmlimages/Gears.svg")
+        requireAdmin(function() {
+            showTool(qsTr("Vehicle Configuration"), "qrc:/qml/QGroundControl/VehicleSetup/SetupView.qml", "/qmlimages/Gears.svg")
+        })
+    }
+
+    // Called from C++ when a vehicle connects with incomplete setup. Never prompt operators for this.
+    function showVehicleConfigFromApp() {
+        if (QGroundControl.adminUnlocked) {
+            showVehicleConfig()
+        }
     }
 
     function showVehicleConfigParametersPage() {
-        showVehicleConfig()
-        toolDrawerLoader.item.showParametersPanel()
+        requireAdmin(function() {
+            showVehicleConfig()
+            toolDrawerLoader.item.showParametersPanel()
+        })
     }
 
     function showKnownVehicleComponentConfigPage(knownVehicleComponent) {
-        showVehicleConfig()
-        let vehicleComponent = globals.activeVehicle.autopilotPlugin.findKnownVehicleComponent(knownVehicleComponent)
-        if (vehicleComponent) {
-            toolDrawerLoader.item.showVehicleComponentPanel(vehicleComponent)
+        requireAdmin(function() {
+            showVehicleConfig()
+            let vehicleComponent = globals.activeVehicle.autopilotPlugin.findKnownVehicleComponent(knownVehicleComponent)
+            if (vehicleComponent) {
+                toolDrawerLoader.item.showVehicleComponentPanel(vehicleComponent)
+            }
+        })
+    }
+
+    Component {
+        id: adminSignInDialogComponent
+
+        QGCPopupDialog {
+            id:         adminSignInDialog
+            title:      qsTr("Admin Sign In")
+            buttons:    Dialog.Ok | Dialog.Cancel
+
+            property var grantedCallback
+
+            onAccepted: {
+                if (QGroundControl.adminUnlock(adminPasswordField.text)) {
+                    var cb = grantedCallback
+                    // Run after the dialog closes so the tool opens on top
+                    Qt.callLater(function() { if (cb) cb() })
+                } else {
+                    var wait = QGroundControl.adminLockoutSeconds
+                    adminSignInError.text = wait > 0
+                            ? qsTr("Too many wrong attempts. Try again in %1 s.").arg(wait)
+                            : qsTr("Incorrect password.")
+                    adminPasswordField.text = ""
+                    adminPasswordField.forceActiveFocus()
+                    preventClose = true
+                }
+            }
+
+            ColumnLayout {
+                spacing: ScreenTools.defaultFontPixelHeight / 2
+
+                QGCLabel {
+                    Layout.preferredWidth:  ScreenTools.defaultFontPixelWidth * 40
+                    wrapMode:               Text.WordWrap
+                    text:                   qsTr("Vehicle Configuration and Analyze Tools change how the vehicle behaves. Enter the admin password to continue.")
+                }
+
+                QGCTextField {
+                    id:                     adminPasswordField
+                    Layout.fillWidth:       true
+                    echoMode:               TextInput.Password
+                    placeholderText:        qsTr("Admin password")
+                    Component.onCompleted:  forceActiveFocus()
+                    onAccepted:             adminSignInDialog._accept()
+                }
+
+                QGCLabel {
+                    id:                     adminSignInError
+                    Layout.fillWidth:       true
+                    wrapMode:               Text.WordWrap
+                    color:                  qgcPal.warningText
+                    visible:                text !== ""
+                }
+            }
+        }
+    }
+
+    Component {
+        id: adminChangePasswordDialogComponent
+
+        QGCPopupDialog {
+            id:         adminChangePasswordDialog
+            title:      qsTr("Change Admin Password")
+            buttons:    Dialog.Ok | Dialog.Cancel
+
+            onAccepted: {
+                var error = ""
+                if (adminNewPassword.text !== adminConfirmPassword.text) {
+                    error = qsTr("New passwords do not match.")
+                } else {
+                    error = QGroundControl.adminChangePassword(adminCurrentPassword.text, adminNewPassword.text)
+                }
+                if (error !== "") {
+                    adminChangeError.text = error
+                    preventClose = true
+                } else {
+                    _showTransientTopMessage(qsTr("Admin Access"), qsTr("Admin password changed on this computer."), 4000, "success")
+                }
+            }
+
+            ColumnLayout {
+                spacing: ScreenTools.defaultFontPixelHeight / 2
+
+                QGCLabel {
+                    Layout.preferredWidth:  ScreenTools.defaultFontPixelWidth * 40
+                    wrapMode:               Text.WordWrap
+                    text:                   QGroundControl.adminUsingDefaultPassword
+                                            ? qsTr("This computer is still using the built-in default admin password. Set a new one only admins know.")
+                                            : qsTr("Set a new admin password for this computer.")
+                }
+
+                QGCTextField {
+                    id:                     adminCurrentPassword
+                    Layout.fillWidth:       true
+                    echoMode:               TextInput.Password
+                    placeholderText:        qsTr("Current password")
+                    Component.onCompleted:  forceActiveFocus()
+                }
+
+                QGCTextField {
+                    id:                 adminNewPassword
+                    Layout.fillWidth:   true
+                    echoMode:           TextInput.Password
+                    placeholderText:    qsTr("New password (at least 6 characters)")
+                }
+
+                QGCTextField {
+                    id:                 adminConfirmPassword
+                    Layout.fillWidth:   true
+                    echoMode:           TextInput.Password
+                    placeholderText:    qsTr("Confirm new password")
+                    onAccepted:         adminChangePasswordDialog._accept()
+                }
+
+                QGCLabel {
+                    id:                 adminChangeError
+                    Layout.fillWidth:   true
+                    wrapMode:           Text.WordWrap
+                    color:              qgcPal.warningText
+                    visible:            text !== ""
+                }
+            }
         }
     }
 
@@ -733,6 +894,34 @@ ApplicationWindow {
                         }
 
                         SubMenuButton {
+                            height:             toolSelectDialog._toolButtonHeight
+                            Layout.fillWidth:   true
+                            text:               qsTr("Change Admin Password")
+                            imageResource:      "/qmlimages/Gears.svg"
+                            visible:            QGroundControl.adminUnlocked
+                            onClicked: {
+                                mainWindow.closeToolSelectDialog()
+                                mainWindow.showAdminChangePasswordDialog()
+                            }
+                        }
+
+                        SubMenuButton {
+                            height:             toolSelectDialog._toolButtonHeight
+                            Layout.fillWidth:   true
+                            text:               qsTr("Lock Admin Access")
+                            imageResource:      "/res/cancel.svg"
+                            visible:            QGroundControl.adminUnlocked
+                            onClicked: {
+                                QGroundControl.adminLock()
+                                mainWindow.closeToolSelectDialog()
+                                if (toolDrawer.visible && toolDrawer.toolTitle !== qsTr("Application Settings")) {
+                                    toolDrawer.visible = false
+                                }
+                                mainWindow._showTransientTopMessage(qsTr("Admin Access"), qsTr("Admin access locked."), 3000, "info")
+                            }
+                        }
+
+                        SubMenuButton {
                             id:                 closeButton
                             height:             toolSelectDialog._toolButtonHeight
                             Layout.fillWidth:   true
@@ -814,6 +1003,12 @@ ApplicationWindow {
         onVisibleChanged: {
             if (!toolDrawer.visible) {
                 toolDrawerLoader.source = ""
+                // Admin access stays open briefly so an admin can hop between tools, then locks itself
+                if (QGroundControl.adminUnlocked) {
+                    adminAutoLockTimer.restart()
+                }
+            } else {
+                adminAutoLockTimer.stop()
             }
         }
 

@@ -14,7 +14,7 @@ QtObject {
 
     property bool anyActionAvailable: guidedController.showStartMission || guidedController.showContinueMission || guidedController.showDispatch || guidedController.showPreciseGotoLocation || guidedController.showChangeAlt ||
                                       guidedController.showChangeLoiterRadius ||  guidedController.showLandAbort || guidedController.showChangeSpeed ||
-                                      guidedController.showGripper
+                                      guidedController.showGripper || guidedController.showRebootVehicle
     property var model: [
         {
             title:      guidedController.startMissionTitle,
@@ -69,6 +69,12 @@ QtObject {
             text:       guidedController.gripperMessage,
             action:     guidedController.actionGripper,
             visible:    guidedController.showGripper
+        },
+        {
+            title:      guidedController.rebootVehicleTitle,
+            text:       guidedController.rebootVehicleMessage,
+            action:     guidedController.actionRebootVehicle,
+            visible:    guidedController.showRebootVehicle
         }
     ]
 }

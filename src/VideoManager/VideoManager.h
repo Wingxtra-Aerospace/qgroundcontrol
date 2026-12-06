@@ -50,6 +50,10 @@ class VideoManager : public QObject
     Q_PROPERTY(QSize    videoSize               READ videoSize                                  NOTIFY videoSizeChanged)
     Q_PROPERTY(QString  imageFile               READ imageFile                                  NOTIFY imageFileChanged)
     Q_PROPERTY(QString  uvcVideoSourceID        READ uvcVideoSourceID                           NOTIFY uvcVideoSourceIDChanged)
+    /// True when the second receiver is driven by the manual "Secondary video" URL (not a MAVLink thermal stream)
+    Q_PROPERTY(bool     secondaryVideoManual    READ secondaryVideoManual                       NOTIFY secondaryVideoChanged)
+    /// True while the second receiver (thermal or manual secondary) is decoding frames
+    Q_PROPERTY(bool     secondaryDecoding       READ secondaryDecoding                          NOTIFY secondaryVideoChanged)
 
 public:
     explicit VideoManager(QObject *parent = nullptr);
@@ -85,6 +89,8 @@ public:
     QSize videoSize() const { return _videoSize; }
     QString imageFile() const { return _imageFile; }
     QString uvcVideoSourceID() const { return _uvcVideoSourceID; }
+    bool secondaryVideoManual() const;
+    bool secondaryDecoding() const { return _secondaryDecoding; }
     void setfullScreen(bool on);
     static bool gstreamerEnabled();
     static bool qtmultimediaEnabled();
@@ -106,6 +112,7 @@ signals:
     void videoPausedByUserChanged();
     void uvcVideoSourceIDChanged();
     void videoSizeChanged();
+    void secondaryVideoChanged();
 
 private slots:
     void _communicationLostChanged(bool communicationLost);
@@ -123,6 +130,8 @@ private:
     void _startReceiver(VideoReceiver *receiver);
     void _stopReceiver(VideoReceiver *receiver);
     static void _cleanupOldVideos();
+    QString _secondaryManualUri() const;
+    bool _hasAutoThermalStream() const;
 
     QList<VideoReceiver*> _videoReceivers;
 
@@ -136,6 +145,8 @@ private:
     QAtomicInteger<bool> _streaming = false;
     bool _videoPausedByUser = false;
     QSize _videoSize;
+    QSize _secondaryVideoSize;
+    bool _secondaryDecoding = false;
     QString _imageFile;
     QString _uvcVideoSourceID;
     Vehicle *_activeVehicle = nullptr;

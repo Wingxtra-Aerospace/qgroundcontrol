@@ -23,6 +23,7 @@
 
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QRegularExpression>
+#include <QtCore/QSet>
 #include <QtCore/QThread>
 
 QGC_LOGGING_CATEGORY(FirmwarePluginLog, "qgc.firmwareplugin.firmwareplugin")
@@ -435,7 +436,17 @@ void FirmwarePlugin::_versionFileDownloadFinished(const QString &remoteFile, con
         const QString currentVersionNumber = QStringLiteral("%1.%2.%3").arg(vehicle->firmwareMajorVersion())
                                                                        .arg(vehicle->firmwareMinorVersion())
                                                                        .arg(vehicle->firmwarePatchVersion());
-        qgcApp()->showAppMessage(tr("Vehicle is not running latest stable firmware! Running %1, latest stable is %2.").arg(currentVersionNumber, version));
+        // Show once per vehicle/firmware per session, as a self-dismissing banner rather than a blocking dialog
+        static QSet<QString> s_notified;
+        const QString key = QStringLiteral("%1|%2|%3").arg(vehicle->id()).arg(currentVersionNumber, version);
+        if (s_notified.contains(key)) {
+            return;
+        }
+        s_notified.insert(key);
+        qgcApp()->showTransientTopMessage(tr("Vehicle is running firmware %1. Latest stable is %2.").arg(currentVersionNumber, version),
+                                          tr("Firmware Update Available"),
+                                          8000,
+                                          QStringLiteral("warning"));
     }
 }
 

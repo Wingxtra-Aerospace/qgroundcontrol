@@ -124,6 +124,22 @@ public:
     Q_PROPERTY(UTMSPManager*     utmspManager             READ    utmspManager                CONSTANT)
 #endif
 
+    //-------------------------------------------------------------------------
+    // Admin access: gates Vehicle Configuration and Analyze Tools
+    Q_PROPERTY(bool adminUnlocked               READ adminUnlocked              NOTIFY adminUnlockedChanged)
+    Q_PROPERTY(bool adminUsingDefaultPassword   READ adminUsingDefaultPassword  NOTIFY adminPasswordChanged)
+    Q_PROPERTY(int  adminLockoutSeconds         READ adminLockoutSeconds        NOTIFY adminLockoutChanged)
+
+    /// Returns true and unlocks admin access if the password is correct
+    Q_INVOKABLE bool adminUnlock(const QString &password);
+    Q_INVOKABLE void adminLock();
+    /// Returns an empty string on success, otherwise the reason it failed
+    Q_INVOKABLE QString adminChangePassword(const QString &currentPassword, const QString &newPassword);
+
+    bool adminUnlocked() const { return _adminUnlocked; }
+    bool adminUsingDefaultPassword() const;
+    int  adminLockoutSeconds() const;
+
     Q_INVOKABLE void    saveGlobalSetting       (const QString& key, const QString& value);
     Q_INVOKABLE QString loadGlobalSetting       (const QString& key, const QString& defaultValue);
     Q_INVOKABLE void    saveBoolGlobalSetting   (const QString& key, bool value);
@@ -234,8 +250,17 @@ signals:
     void mavlinkSystemIDChanged         (int id);
     void flightMapPositionChanged       (QGeoCoordinate flightMapPosition);
     void flightMapZoomChanged           (double flightMapZoom);
+    void adminUnlockedChanged           ();
+    void adminPasswordChanged           ();
+    void adminLockoutChanged            ();
 
 private:
+    bool _adminCheckPassword(const QString &password) const;
+
+    static bool             _adminUnlocked;
+    static int              _adminFailedAttempts;
+    static qint64           _adminLockoutUntilMs;
+
     QGCMapEngineManager*    _mapEngineManager       = nullptr;
     ADSBVehicleManager*     _adsbVehicleManager     = nullptr;
     QGCPositionManager*     _qgcPositionManager     = nullptr;

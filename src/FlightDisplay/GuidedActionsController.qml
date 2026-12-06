@@ -65,6 +65,7 @@ Item {
     readonly property string setEstimatorOriginTitle:       qsTr("Set Estimator origin")
     readonly property string setFlightMode:                 qsTr("Set Flight Mode")
     readonly property string changeHeadingTitle:            qsTr("Change Heading")
+    readonly property string rebootVehicleTitle:            qsTr("Restart Flight Controller")
 
     readonly property string armMessage:                        qsTr("Arm the vehicle.")
     readonly property string mvArmMessage:                      qsTr("Arm selected vehicles.")
@@ -99,6 +100,7 @@ Item {
     readonly property string setEstimatorOriginMessage:         qsTr("Make the specified location the estimator origin.")
     readonly property string setFlightModeMessage:              qsTr("Set the vehicle flight mode to %1").arg(_actionData)
     readonly property string changeHeadingMessage:              qsTr("Set the vehicle heading towards the specified location.")
+    readonly property string rebootVehicleMessage:              qsTr("Reboot the flight controller. The link will drop for a few seconds while it restarts. Only available while disarmed.")
 
     readonly property int actionRTL:                        1
     readonly property int actionLand:                       2
@@ -134,6 +136,7 @@ Item {
     readonly property int actionMVArm:                      31
     readonly property int actionMVDisarm:                   32
     readonly property int actionChangeLoiterRadius:         33
+    readonly property int actionRebootVehicle:              36
 
 
 
@@ -174,6 +177,7 @@ Item {
     property bool showGripper:              _initialConnectComplete ? _activeVehicle.hasGripper : false
     property bool showSetEstimatorOrigin:   _activeVehicle && !(_activeVehicle.sensorsPresentBits & Vehicle.SysStatusSensorGPS)
     property bool showChangeHeading:        _guidedActionsEnabled && _vehicleFlying
+    property bool showRebootVehicle:        _initialConnectComplete && !_vehicleArmed && !_vehicleFlying
 
     property string changeSpeedTitle:   _vehicleInFwdFlight ? changeAirspeedTitle : changeCruiseSpeedTitle
     property string changeSpeedMessage: _vehicleInFwdFlight ? changeAirspeedMessage : changeCruiseSpeedMessage
@@ -714,6 +718,11 @@ Item {
             confirmDialog.title = changeHeadingTitle
             confirmDialog.message = changeHeadingMessage
             break
+        case actionRebootVehicle:
+            confirmDialog.title = rebootVehicleTitle
+            confirmDialog.message = rebootVehicleMessage
+            confirmDialog.hideTrigger = Qt.binding(function() { return !showRebootVehicle })
+            break
         default:
             if (!customController.customConfirmAction(actionCode, actionData, mapIndicator, confirmDialog)) {
                 console.warn("Unknown actionCode", actionCode)
@@ -862,6 +871,12 @@ Item {
             break
         case actionChangeHeading:
             _activeVehicle.guidedModeChangeHeading(actionData)
+            break
+        case actionRebootVehicle:
+            // Never reboot an armed vehicle, even if the confirm slider was already showing
+            if (_activeVehicle && !_activeVehicle.armed) {
+                _activeVehicle.rebootVehicle()
+            }
             break
         default:
             if (!customController.customExecuteAction(actionCode, actionData, sliderOutputValue, optionChecked)) {

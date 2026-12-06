@@ -134,6 +134,38 @@
     "enumStrings":      "Default,Force software decoder,Force NVIDIA decoder,Force VA-API decoder,Force DirectX3D 11 decoder,Force VideoToolbox decoder,Force Intel decoder,Force Vulkan decoder",
     "enumValues":       "0,1,2,3,4,5,6,7",
     "default":           0
+},
+{
+    "name":             "secondaryVideoEnabled",
+    "shortDesc":        "Secondary Video Enabled",
+    "longDesc":         "Show a second video stream (for example the IR channel of an EO/IR gimbal) alongside the main video.",
+    "type":             "bool",
+    "default":          false
+},
+{
+    "name":             "secondaryVideoUrl",
+    "shortDesc":        "Secondary Video URL",
+    "longDesc":         "Full URL of the secondary video stream. Examples: rtsp://192.168.144.26:8554/video2, udp://0.0.0.0:5601 (H.264), udp265://0.0.0.0:5601, mpegts://0.0.0.0:5601, tcp://192.168.1.10:5000",
+    "type":             "string",
+    "default":          ""
+},
+{
+    "name":             "secondaryVideoMode",
+    "shortDesc":        "Secondary Video Layout",
+    "longDesc":         "How the secondary video is shown relative to the main video.",
+    "type":             "uint32",
+    "enumStrings":      "Picture-in-Picture,Swapped,Side by Side,Hidden",
+    "enumValues":       "0,1,2,3",
+    "default":          0
+},
+{
+    "name":             "rtspTransport",
+    "shortDesc":        "RTSP Transport",
+    "longDesc":         "Network transport used for RTSP video. Auto uses TCP for Tailscale addresses and lets the server choose otherwise. UDP usually has lower and steadier latency; TCP never shows corrupted frames but can stall on lossy links.",
+    "type":             "uint32",
+    "enumStrings":      "Auto,UDP,TCP",
+    "enumValues":       "0,1,2",
+    "default":          0
 }
 ]
 }

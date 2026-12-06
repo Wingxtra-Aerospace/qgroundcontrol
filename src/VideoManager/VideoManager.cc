@@ -29,6 +29,7 @@
 
 #include <QtCore/qapplicationstatic.h>
 #include <QtCore/QDir>
+#include <QtCore/QFileInfo>
 #include <QtCore/QUrl>
 #include <QtQml/QQmlEngine>
 #include <QtQuick/QQuickItem>
@@ -137,7 +138,26 @@ void VideoManager::init(QQuickWindow *window)
     (void) connect(_videoSettings->tcpUrl(), &Fact::rawValueChanged, this, &VideoManager::_videoSourceChanged);
     (void) connect(_videoSettings->aspectRatio(), &Fact::rawValueChanged, this, &VideoManager::aspectRatioChanged);
     (void) connect(_videoSettings->lowLatencyMode(), &Fact::rawValueChanged, this, [this](const QVariant &value) { Q_UNUSED(value); _restartAllVideos(); });
+    (void) connect(_videoSettings->rtspTransport(), &Fact::rawValueChanged, this, [this](const QVariant &value) { Q_UNUSED(value); _restartAllVideos(); });
     (void) connect(MultiVehicleManager::instance(), &MultiVehicleManager::activeVehicleChanged, this, &VideoManager::_setActiveVehicle);
+
+    const auto secondarySettingsChanged = [this]() {
+        for (VideoReceiver *receiver : std::as_const(_videoReceivers)) {
+            if (!receiver->isThermal() || !_updateSettings(receiver)) {
+                continue;
+            }
+            qCDebug(VideoManagerLog) << "Secondary video URI changed to" << receiver->uri();
+            if (receiver->uri().isEmpty()) {
+                _stopReceiver(receiver);
+            } else if (!_videoPausedByUser) {
+                _restartVideo(receiver);
+            }
+        }
+        emit secondaryVideoChanged();
+        emit aspectRatioChanged();
+    };
+    (void) connect(_videoSettings->secondaryVideoEnabled(), &Fact::rawValueChanged, this, secondarySettingsChanged);
+    (void) connect(_videoSettings->secondaryVideoUrl(), &Fact::rawValueChanged, this, secondarySettingsChanged);
 
     (void) connect(this, &VideoManager::autoStreamConfiguredChanged, this, &VideoManager::_videoSourceChanged);
 
@@ -255,6 +275,13 @@ void VideoManager::grabImage(const QString &imageFile)
     emit imageFileChanged(_imageFile);
 
     for (VideoReceiver *receiver : std::as_const(_videoReceivers)) {
+        if (receiver->isThermal()) {
+            if (receiver->started()) {
+                const QFileInfo fi(_imageFile);
+                receiver->takeScreenshot(fi.path() + QStringLiteral("/") + fi.completeBaseName() + QStringLiteral(".secondary.") + fi.suffix());
+            }
+            continue;
+        }
         receiver->takeScreenshot(_imageFile);
         // QSharedPointer<QQuickItemGrabResult> result = receiver->widget()->grabToImage(const QSize &targetSize = QSize())
     }
@@ -280,6 +307,13 @@ double VideoManager::thermalAspectRatio() const
         if (receiver->isThermal() && pInfo && pInfo->isThermal()) {
             return pInfo->aspectRatio();
         }
+    }
+
+    if (secondaryVideoManual()) {
+        if (_secondaryVideoSize.isValid() && (_secondaryVideoSize.height() > 0)) {
+            return static_cast<double>(_secondaryVideoSize.width()) / _secondaryVideoSize.height();
+        }
+        return 16.0 / 9.0;
     }
 
     return 1.0;
@@ -319,6 +353,30 @@ bool VideoManager::hasThermal() const
     }
 
     return false;
+}
+
+bool VideoManager::_hasAutoThermalStream() const
+{
+    for (VideoReceiver *receiver : _videoReceivers) {
+        QGCVideoStreamInfo *pInfo = receiver->videoStreamInfo();
+        if (receiver->isThermal() && pInfo && pInfo->isThermal() && !pInfo->uri().trimmed().isEmpty()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+QString VideoManager::_secondaryManualUri() const
+{
+    if (!_videoSettings->secondaryVideoEnabled()->rawValue().toBool()) {
+        return QString();
+    }
+    return _videoSettings->secondaryVideoUrl()->rawValue().toString().trimmed();
+}
+
+bool VideoManager::secondaryVideoManual() const
+{
+    return !_hasAutoThermalStream() && !_secondaryManualUri().isEmpty();
 }
 
 bool VideoManager::hasVideo() const
@@ -468,8 +526,15 @@ bool VideoManager::_updateAutoStream(VideoReceiver *receiver)
         return false;
     }
 
+    // Some cameras advertise a stream without an address. Ignore it rather than
+    // wiping the user's manual URL and leaving the video blank.
+    if (pInfo->uri().trimmed().isEmpty()) {
+        qCDebug(VideoManagerLog) << "Ignoring auto stream with empty URI for" << receiver->name();
+        return false;
+    }
+
     const QString manualRtspUrl = _videoSettings->rtspUrl()->rawValue().toString();
-    if ((pInfo->type() == VIDEO_STREAM_TYPE_RTSP) && shouldPreferManualRtspOverride(manualRtspUrl, pInfo->uri())) {
+    if (!receiver->isThermal() && (pInfo->type() == VIDEO_STREAM_TYPE_RTSP) && shouldPreferManualRtspOverride(manualRtspUrl, pInfo->uri())) {
         qCDebug(VideoManagerLog) << "Keeping manual Tailscale RTSP override instead of auto-configured camera URI"
                                  << manualRtspUrl << "auto" << pInfo->uri();
         return _updateVideoUri(receiver, manualRtspUrl);
@@ -555,7 +620,22 @@ bool VideoManager::_updateSettings(VideoReceiver *receiver)
         settingsChanged = true;
     }
 
+    const int rtspTransport = _videoSettings->rtspTransport()->rawValue().toInt();
+    if (rtspTransport != receiver->rtspTransport()) {
+        receiver->setRtspTransport(rtspTransport);
+        settingsChanged = true;
+    }
+
     if (receiver->isThermal()) {
+        if (_hasAutoThermalStream()) {
+            return settingsChanged;     // URI is set by _updateAutoStream from the MAVLink thermal stream
+        }
+        const QString uri = _secondaryManualUri();
+        if (uri != receiver->uri()) {
+            qCDebug(VideoManagerLog) << "Secondary video URI" << uri;
+            receiver->setUri(uri);
+            settingsChanged = true;
+        }
         return settingsChanged;
     }
 
@@ -720,7 +800,9 @@ void VideoManager::_startReceiver(VideoReceiver *receiver)
     /* The gstreamer rtsp source will switch to tcp if udp is not available after 5 seconds.
        So we should allow for some negotiation time for rtsp */
 
-    const uint32_t timeout = ((source == VideoSettings::videoSourceRTSP) ? _videoSettings->rtspTimeout()->rawValue().toUInt() : 3);
+    const bool isRtsp = receiver->isThermal() ? receiver->uri().startsWith(QStringLiteral("rtsp"), Qt::CaseInsensitive)
+                                              : (source == VideoSettings::videoSourceRTSP);
+    const uint32_t timeout = (isRtsp ? _videoSettings->rtspTimeout()->rawValue().toUInt() : 3);
 
     receiver->start(timeout);
 }
@@ -793,6 +875,9 @@ void VideoManager::_initVideoReceiver(VideoReceiver *receiver, QQuickWindow *win
         if (!receiver->isThermal()) {
             _decoding = active;
             emit decodingChanged();
+        } else {
+            _secondaryDecoding = active;
+            emit secondaryVideoChanged();
         }
     });
 
@@ -819,6 +904,9 @@ void VideoManager::_initVideoReceiver(VideoReceiver *receiver, QQuickWindow *win
         if (!receiver->isThermal()) {
             _videoSize = size;
             emit videoSizeChanged();
+        } else {
+            _secondaryVideoSize = size;
+            emit aspectRatioChanged();
         }
     });
 
@@ -834,7 +922,13 @@ void VideoManager::_initVideoReceiver(VideoReceiver *receiver, QQuickWindow *win
         const QGCVideoStreamInfo *videoStreamInfo = receiver->videoStreamInfo();
         qCDebug(VideoManagerLog) << "Video" << receiver->name() << "stream info:" << (videoStreamInfo ? "received" : "lost");
 
-        (void) _updateAutoStream(receiver);
+        if (receiver->isThermal()) {
+            (void) _updateAutoStream(receiver);
+            (void) _updateSettings(receiver);
+            emit secondaryVideoChanged();
+        } else {
+            (void) _updateAutoStream(receiver);
+        }
     });
 
     (void) _updateSettings(receiver);
