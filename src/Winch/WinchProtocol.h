@@ -46,6 +46,10 @@ constexpr uint16_t kRegDeviceInfoStart = 40001;
 constexpr uint8_t kDeviceInfoCount = 6;
 constexpr uint16_t kRegSettingsStart = 50001;
 constexpr uint8_t kSettingsCount = 19;
+// Settings registers (function 0x10, kept by the winch, cannot be changed while it moves).
+// The bridges write these; Nexus only sends them the wanted values.
+constexpr uint16_t kRegRiseSpeed = 50012;            // int16 RPM, factory 114
+constexpr uint16_t kRegDescentSpeed = 50013;         // int16 RPM, factory 114
 
 uint16_t crc16(const uint8_t *data, int length);
 

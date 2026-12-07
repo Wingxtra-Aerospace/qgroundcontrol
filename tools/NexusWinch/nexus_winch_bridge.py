@@ -47,6 +47,8 @@ REG_COMM_MODE = 10109
 REG_ROPE_CUT = 10111
 REG_RAISE_LEN = 10113
 REG_LOWER_LEN = 10114
+REG_RISE_SPEED = 50012          # int16 RPM, kept by the winch, cannot be changed while it moves
+REG_DESCENT_SPEED = 50013
 
 ST_HOLD, ST_CUT, ST_TOP, ST_BOTTOM, ST_RAISING, ST_LOWERING = 0, 1, 2, 3, 4, 5
 ST_TOO_LIGHT, ST_ROPE_OUT = 8, 9
@@ -63,6 +65,13 @@ MOVING_SPEED = 2.0
 CLR_STEP = 0.25
 CLR_PAUSE_MS = 700
 PICKUP_MAX_WAIT_MS = 600000
+SPEED_READBACK_MS = 200         # after writing a speed register, before reading it back
+SPEED_READ_TIMEOUT_MS = 500     # no answer to a speed read in this time counts as a miss
+SPEED_MOTION_GUARD_MS = 500     # no speed writes this soon after a move command (telemetry lags)
+SPEED_READ_MISSES = 3           # unanswered reads before speed control is turned off
+SPEED_WRITE_TRIES = 2           # writes of one value that do not read back before it is turned off
+REG_COMM_MODE_HI, REG_COMM_MODE_LO = REG_COMM_MODE >> 8, REG_COMM_MODE & 0xFF
+RPM_MIN, RPM_MAX = 38, 228
 
 SEV_CRITICAL, SEV_WARNING, SEV_INFO = 2, 4, 6
 
@@ -100,6 +109,20 @@ def cmd_byte(reg: int, value: int) -> bytes:
 def cmd_len(reg: int, meters: float) -> bytes:
     cm = max(0, min(32767, int(round(meters * 100))))
     return finalize(struct.pack(">BBHH", 0xEB, 0x01, reg, cm))
+
+
+def read_regs(reg: int, count: int) -> bytes:
+    return finalize(struct.pack(">BBBHB", 0xEB, 0x04, 0x01, reg, count))
+
+
+def set_reg(reg: int, value: int) -> bytes:
+    # EB 10 [addr] [reg:2] [count] [bytes] [data...]
+    return finalize(struct.pack(">BBBHBBh", 0xEB, 0x10, 0x01, reg, 1, 2, value))
+
+
+def clean_rpm(rpm):
+    rpm = int(rpm or 0)
+    return 0 if rpm <= 0 else max(RPM_MIN, min(RPM_MAX, rpm))
 
 
 class FrameParser:
@@ -188,7 +211,8 @@ class Bridge:
 
         # delivery settings, updated from Nexus keepalives
         self.cfg = dict(offset=args.hook_offset, margin=args.margin, auto_raise=True, dwell=args.dwell,
-                        clear=args.clear, rope_max=args.rope_max)
+                        clear=args.clear, rope_max=args.rope_max, rpm=clean_rpm(args.speed_rpm),
+                        slow_rpm=clean_rpm(args.slow_rpm))
 
         self.seq = SEQ_IDLE
         self.seq_t0 = 0
@@ -205,6 +229,21 @@ class Bridge:
         self.seq_rope_max = 0.0
         self.clr_start_len = 0.0
         self.clr_last_step = 0
+        self.clr_sent = 0               # slow speed: time the single slow raise was sent (0 = not yet)
+        self.clr_done = False
+        self.ground_sent = False        # lower-to-touchdown sent in SEQ_GROUND
+        self.ground_slow = False        # SEQ_GROUND runs at the slow speed
+        self.seq_rpm = 0
+        self.seq_slow_rpm = 0
+        # winch speed registers as read back from the winch (None = unknown, read before writing)
+        self.spd_rise = None
+        self.spd_desc = None
+        self.spd_read_t = 0             # time of the pending read (0 = none)
+        self.spd_next_t = 0             # no speed traffic before this time
+        self.spd_misses = 0
+        self.spd_tries = {}
+        self.spd_failed = False         # speed control turned off for this session (winch did not cooperate)
+        self.last_motion_t = 0          # last move command sent to the winch
         self.moving_warned = False
 
         # mission tracking
@@ -220,6 +259,8 @@ class Bridge:
             self.mav.mav.statustext_send(sev, ("Winch: " + text)[:50].encode())
 
     def send_winch(self, frame: bytes):
+        if len(frame) >= 4 and frame[1] == 0x01 and (frame[2], frame[3]) != (REG_COMM_MODE_HI, REG_COMM_MODE_LO):
+            self.last_motion_t = now_ms()       # a move (or stop): hold off speed writes until telemetry shows it
         self.port.write(frame)
 
     def send_tunnel(self, ptype, data: bytes, target=None):
@@ -235,6 +276,84 @@ class Bridge:
 
     def running(self):
         return self.seq not in (SEQ_IDLE, SEQ_DONE, SEQ_FAILED)
+
+    # ---- winch speed (registers 50012/50013)
+    def speed_targets(self):
+        """(rise_rpm, descent_rpm) the winch should be set to now, or None to leave it alone."""
+        if self.spd_failed:
+            return None
+        if self.running():
+            rpm, slow = self.seq_rpm, self.seq_slow_rpm
+        else:
+            rpm, slow = self.cfg["rpm"], self.cfg["slow_rpm"]
+        if rpm <= 0:
+            return None
+        rise = desc = rpm
+        if self.running() and 0 < slow < rpm:
+            if self.seq == SEQ_GROUND and self.ground_slow:
+                desc = slow
+            if self.seq == SEQ_CLEARING and not self.clr_done:
+                rise = slow
+        return rise, desc
+
+    def slow_on(self):
+        return not self.spd_failed and self.seq_rpm > 0 and 0 < self.seq_slow_rpm < self.seq_rpm
+
+    def speed_fail(self, reason):
+        if not self.spd_failed:
+            self.spd_failed = True
+            self.say(SEV_WARNING, "speed control off: " + reason)
+
+    def winch_moving(self):
+        return self.winch_status in (ST_RAISING, ST_LOWERING)
+
+    def apply_speeds(self):
+        """Keeps the winch speed registers at the wanted values.
+
+        The winch keeps the values and cannot change them while it moves, so: read them first and
+        write only a value that differs, only while the winch is stopped and not just after a move
+        command, then read it back. If the winch does not answer or does not take the value, speed
+        control is turned off and the sequences fall back to the winch's own speed.
+        """
+        tg = self.speed_targets()
+        t = now_ms()
+        if tg is None or t < self.spd_next_t or t - self.winch_last > 2000 or self.winch_moving():
+            return
+        if self.winch_status == ST_CUT or self.winch_status >= 10 or t - self.last_motion_t < SPEED_MOTION_GUARD_MS:
+            return
+        if self.spd_read_t:
+            if t - self.spd_read_t < SPEED_READ_TIMEOUT_MS:
+                return
+            self.spd_read_t = 0
+            self.spd_misses += 1
+            if self.spd_misses >= SPEED_READ_MISSES:
+                return self.speed_fail("winch does not answer the speed read")
+        if self.spd_rise is None or self.spd_desc is None:
+            self.send_winch(read_regs(REG_RISE_SPEED, 2))
+            self.spd_read_t = t
+            return
+        for reg, want, have in ((REG_RISE_SPEED, tg[0], self.spd_rise), (REG_DESCENT_SPEED, tg[1], self.spd_desc)):
+            if have != want:
+                tries = self.spd_tries.get((reg, want), 0)
+                if tries >= SPEED_WRITE_TRIES:
+                    return self.speed_fail(f"winch did not take {want} RPM")
+                self.spd_tries[(reg, want)] = tries + 1
+                self.send_winch(set_reg(reg, want))
+                self.spd_rise = self.spd_desc = None        # read back before trusting it
+                self.spd_next_t = t + SPEED_READBACK_MS
+                return
+        self.spd_tries.clear()
+
+    def on_speed_reply(self, rise, desc):
+        self.spd_rise, self.spd_desc = rise, desc
+        self.spd_read_t = 0
+        self.spd_misses = 0
+
+    def speeds_ready(self):
+        tg = self.speed_targets()
+        if tg is None:
+            return True
+        return (self.spd_rise, self.spd_desc) == tg and not self.spd_read_t and now_ms() >= self.spd_next_t
 
     def send_status(self):
         flags = (1 if now_ms() - self.winch_last < 2000 else 0) | (2 if self.rangefinder_ok() else 0)
@@ -314,11 +433,16 @@ class Bridge:
         else:
             self.say(SEV_WARNING, "rangefinder not healthy, lowering to touchdown only")
         self.seq_target = 0.0
-        self.send_winch(cmd_byte(REG_LOWER_BOTTOM, 0xFF))
-        self.seq = SEQ_GROUND
+        self.enter_ground(False)
+
+    def enter_ground(self, slow):
+        """Lower until touchdown; the command goes out once the speed registers are set."""
+        self.ground_slow = slow
+        self.ground_sent = False
+        self.seq, self.seq_t0 = SEQ_GROUND, now_ms()
 
     def seq_start(self, pickup=False, mission=False, settle_timeout_ms=SETTLE_TIMEOUT_MS, offset=None, margin=None,
-                  auto_raise=None, dwell_s=None, clear=None, rope_max=None, attach_wait_s=0):
+                  auto_raise=None, dwell_s=None, clear=None, rope_max=None, attach_wait_s=0, rpm=None, slow_rpm=None):
         if now_ms() - self.winch_last > 2000:
             self.say(SEV_WARNING, "no winch data, sequence not started")
             return False
@@ -336,6 +460,8 @@ class Bridge:
         self.seq_clear = c["clear"] if clear is None else clear
         self.seq_rope_max = c["rope_max"] if rope_max is None else rope_max
         self.seq_attach_wait_ms = int(attach_wait_s * 1000)
+        self.seq_rpm = clean_rpm(c["rpm"] if rpm is None else rpm)
+        self.seq_slow_rpm = clean_rpm(c["slow_rpm"] if slow_rpm is None else slow_rpm)
         if self.seq_rope_max <= 0:
             self.say(SEV_WARNING, "rope length not set (Nexus winch card or --rope-max), sequence not started")
             return False
@@ -351,6 +477,8 @@ class Bridge:
         if self.seq_clear > 0.05 and self.rope_len > 0.3:
             self.clr_start_len = self.rope_len
             self.clr_last_step = 0
+            self.clr_sent = 0
+            self.clr_done = False
             self.seq, self.seq_t0 = SEQ_CLEARING, t
         else:
             self.send_winch(cmd_byte(REG_RAISE_FULL, 0xFF))
@@ -394,7 +522,7 @@ class Bridge:
             if self.speed < SETTLE_SPEED:
                 if self.seq_settled_since is None:
                     self.seq_settled_since = t
-                if t - self.seq_settled_since >= SETTLE_HOLD_MS:
+                if t - self.seq_settled_since >= SETTLE_HOLD_MS and self.speeds_ready():
                     self.seq_begin_lower()
             else:
                 self.seq_settled_since = None
@@ -404,11 +532,23 @@ class Bridge:
             if st in (ST_BOTTOM, ST_TOO_LIGHT):
                 self.seq, self.seq_t0 = (SEQ_ATTACH if self.seq_pickup else SEQ_TOUCHED), t
             elif self.rope_len >= self.seq_target - 0.15 or (st == ST_HOLD and elapsed > 2000):
-                self.send_winch(cmd_byte(REG_LOWER_BOTTOM, 0xFF))
-                self.seq, self.seq_t0 = SEQ_GROUND, t
+                if not self.slow_on():
+                    self.send_winch(cmd_byte(REG_LOWER_BOTTOM, 0xFF))
+                    self.seq, self.seq_t0 = SEQ_GROUND, t
+                    self.ground_slow, self.ground_sent = False, True
+                elif not self.winch_moving():
+                    # stopped at the fast target: switch to the slow speed for the last part
+                    self.enter_ground(True)
             elif elapsed > 120000:
                 self.seq_fail("timeout lowering")
         elif self.seq == SEQ_GROUND:
+            if not self.ground_sent:
+                if self.speeds_ready():
+                    self.send_winch(cmd_byte(REG_LOWER_BOTTOM, 0xFF))
+                    self.ground_sent, self.seq_t0 = True, t
+                elif elapsed > 5000:
+                    self.speed_fail("could not set the winch speed in time")
+                return
             if st in (ST_BOTTOM, ST_TOO_LIGHT):
                 self.say(SEV_INFO, f"touchdown at {self.rope_len:.2f}m")
                 if self.seq_pickup:
@@ -435,6 +575,22 @@ class Bridge:
                 if self.seq_attach_wait_ms == 0:
                     self.say(SEV_WARNING, "no payload confirmation, raising")
                 self.seq_start_clearing(t)
+        elif self.seq == SEQ_CLEARING and self.slow_on():
+            # one move at the slow speed, then back to the normal speed for the full raise
+            raised = self.clr_start_len - self.rope_len
+            if not self.clr_done:
+                if not self.clr_sent:
+                    if self.speeds_ready():
+                        self.send_winch(cmd_len(REG_RAISE_LEN, self.seq_clear))
+                        self.clr_sent = t
+                elif not self.winch_moving() and (raised >= self.seq_clear - 0.05 or self.rope_len < 0.3 or
+                                                  t - self.clr_sent > 1500):
+                    self.clr_done = True        # the raise-by-length move has ended
+            elif self.speeds_ready() and not self.winch_moving():
+                self.send_winch(cmd_byte(REG_RAISE_FULL, 0xFF))
+                self.seq, self.seq_t0 = SEQ_RAISING, t
+            if self.seq == SEQ_CLEARING and elapsed > 90000:
+                self.seq_fail("timeout raising slowly")
         elif self.seq == SEQ_CLEARING:
             # raise in short steps so the hook comes up slowly and does not snag the package
             raised = self.clr_start_len - self.rope_len
@@ -562,6 +718,8 @@ class Bridge:
                 forward = False
             else:
                 self.last_tlm_fwd = t
+        elif f[1] == 0x03 and len(f) >= 13 and ((f[3] << 8) | f[4]) == REG_RISE_SPEED and f[6] >= 4:
+            self.on_speed_reply(*struct.unpack(">hh", f[7:11]))
         if forward:
             self.send_tunnel(PT_RAW, stuff(f))
 
@@ -577,12 +735,21 @@ class Bridge:
                 offset_cm, margin_cm, auto_raise, dwell, clear_cm, rope_cm = struct.unpack("<HHBBHH", data[1:11])
                 self.cfg.update(offset=offset_cm / 100, margin=margin_cm / 100, auto_raise=auto_raise != 0,
                                 dwell=dwell, clear=clear_cm / 100, rope_max=rope_cm / 100)
+            if len(data) >= 13:
+                rpm, slow = clean_rpm(data[11]), clean_rpm(data[12])
+                if (rpm, slow) != (self.cfg["rpm"], self.cfg["slow_rpm"]):
+                    self.spd_failed = False         # new speeds from Nexus: try again
+                    self.spd_tries.clear()
+                    self.spd_misses = 0
+                self.cfg.update(rpm=rpm, slow_rpm=slow)
         elif cmd == 0x02 and len(data) >= 7:
             offset_cm, margin_cm, auto_raise, dwell = struct.unpack("<HHBB", data[1:7])
             kwargs = dict(offset=offset_cm / 100, margin=margin_cm / 100, auto_raise=auto_raise != 0, dwell_s=dwell)
             if len(data) >= 11:
                 clear_cm, rope_cm = struct.unpack("<HH", data[7:11])
                 kwargs.update(clear=clear_cm / 100, rope_max=rope_cm / 100)
+            if len(data) >= 13:
+                kwargs.update(rpm=data[11], slow_rpm=data[12])
             self.seq_start(**kwargs)
         elif cmd == 0x03:
             self.seq_abort("sequence aborted")
@@ -590,8 +757,9 @@ class Bridge:
             self.tlm_hz = data[1]
         elif cmd == 0x05 and len(data) >= 9:
             offset_cm, margin_cm, clear_cm, rope_cm = struct.unpack("<HHHH", data[1:9])
+            speeds = dict(rpm=data[9], slow_rpm=data[10]) if len(data) >= 11 else {}
             self.seq_start(pickup=True, offset=offset_cm / 100, margin=margin_cm / 100, clear=clear_cm / 100,
-                           rope_max=rope_cm / 100)
+                           rope_max=rope_cm / 100, **speeds)
         elif cmd == 0x06:
             if self.seq == SEQ_ATTACH:
                 self.say(SEV_INFO, "payload attached, raising")
@@ -673,6 +841,7 @@ class Bridge:
                 self.last_mode_req = t
             self.handle_mavlink()
             self.seq_update()
+            self.apply_speeds()
             self.check_failsafe()
             if t - self.last_status >= 1000:
                 self.last_status = t
@@ -693,6 +862,8 @@ def main():
     p.add_argument("--margin", type=float, default=0.5, help="m, fast lowering stops this far above the ground")
     p.add_argument("--dwell", type=float, default=3, help="s, wait at touchdown before raising")
     p.add_argument("--clear", type=float, default=1.0, help="m raised slowly after touchdown so the hook clears the package (0 off)")
+    p.add_argument("--speed-rpm", type=int, default=0, help="winch motor speed 38-228 RPM written to the winch while stopped (0 = leave the winch setting; Nexus sets it when connected)")
+    p.add_argument("--slow-rpm", type=int, default=0, help="slower speed for the final approach and the clear-hook raise (0 = raise in short steps)")
     p.add_argument("--rope-max", type=float, default=0, help="m of rope the winch may pay out; sequences are refused until it is set (Nexus sets it when connected)")
     args = p.parse_args()
     try:

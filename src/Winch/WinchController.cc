@@ -300,6 +300,7 @@ void WinchController::smartLower(double hookOffsetMeters, double marginMeters, b
     args.append(static_cast<char>(qBound(0, dwellSec, 255)));
     _appendCm(args, clearMeters);
     _appendCm(args, ropeMaxMeters);
+    args.append(_speedArgs());
     _lastStartWasPickup = false;
     emit bridgeStatusChanged();
     _sendCtrl(WinchTunnel::kCmdSmartLower, args);
@@ -316,6 +317,7 @@ void WinchController::pickup(double hookOffsetMeters, double marginMeters, doubl
     _appendCm(args, marginMeters);
     _appendCm(args, clearMeters);
     _appendCm(args, ropeMaxMeters);
+    args.append(_speedArgs());
     _lastStartWasPickup = true;
     emit bridgeStatusChanged();
     _sendCtrl(WinchTunnel::kCmdPickup, args);
@@ -343,6 +345,24 @@ QByteArray WinchController::_deliverySettingsArgs()
     args.append(static_cast<char>(qBound(0, settings.value(QStringLiteral("dwellSec"), 3).toInt(), 255)));
     _appendCm(args, settings.value(QStringLiteral("clearMeters"), 1.0).toDouble());
     _appendCm(args, settings.value(QStringLiteral("ropeMax"), 0.0).toDouble());
+    args.append(_speedArgs());
+    return args;
+}
+
+QByteArray WinchController::_speedArgs()
+{
+    // Winch motor speed for the bridge to write to registers 50012/50013 while the winch is stopped.
+    // 0 = leave the winch's own setting. Slow speed is only used below the normal speed.
+    QSettings settings;
+    settings.beginGroup(QStringLiteral("SerialWinch"));
+    const int speed = qBound(0, settings.value(QStringLiteral("speedRpm"), 0).toInt(), 255);
+    int slow = qBound(0, settings.value(QStringLiteral("slowRpm"), 0).toInt(), 255);
+    if (speed == 0 || slow >= speed) {
+        slow = 0;
+    }
+    QByteArray args;
+    args.append(static_cast<char>(speed));
+    args.append(static_cast<char>(slow));
     return args;
 }
 

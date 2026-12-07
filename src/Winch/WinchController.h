@@ -35,10 +35,12 @@ constexpr uint16_t kPayloadCtrl = 0xA711;
 // Nexus -> bridge
 constexpr uint8_t kCmdKeepalive = 0x01;     // 1 Hz while Nexus sees the bridge, carries the delivery settings:
                                             // [offset_cm u16][margin_cm u16][auto_raise u8][dwell_s u8][clear_cm u16][rope_max_cm u16]
+                                            // [speed_rpm u8][slow_rpm u8]   (0 = not used)
 constexpr uint8_t kCmdSmartLower = 0x02;    // [offset_cm u16][margin_cm u16][auto_raise u8][dwell_s u8][clear_cm u16][rope_max_cm u16]
+                                            // [speed_rpm u8][slow_rpm u8]
 constexpr uint8_t kCmdAbort = 0x03;         // stop winch, cancel sequence
 constexpr uint8_t kCmdTelemRate = 0x04;     // [hz u8] telemetry forward rate
-constexpr uint8_t kCmdPickup = 0x05;        // [offset_cm u16][margin_cm u16][clear_cm u16][rope_max_cm u16]
+constexpr uint8_t kCmdPickup = 0x05;        // [offset_cm u16][margin_cm u16][clear_cm u16][rope_max_cm u16][speed_rpm u8][slow_rpm u8]
 constexpr uint8_t kCmdPayloadAttached = 0x06; // pickup: payload is on the hook, raise
 
 // bridge -> Nexus
@@ -175,6 +177,7 @@ private:
     /// Delivery settings from the winch card (QSettings group SerialWinch), sent with every keepalive so
     /// mission deliveries flown without a link use them
     static QByteArray _deliverySettingsArgs();
+    static QByteArray _speedArgs();
 
     Vehicle *_vehicle = nullptr;
     QTimer _timer;

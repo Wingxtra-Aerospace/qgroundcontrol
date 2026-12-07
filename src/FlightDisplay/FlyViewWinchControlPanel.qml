@@ -75,6 +75,40 @@ ColumnLayout {
     // Highest the rangefinder may read and still have the hook reach the ground
     readonly property real _maxHoverHeight: _serialWinchSettings.ropeMax + _serialWinchSettings.hookOffset
 
+    // Motor speed (XD manual: 38-228 RPM for 0.1-0.6 m/s, about 0.16 m of rope per turn; the real
+    // figure changes with how much rope is on the drum)
+    readonly property int  _minRpm:         38
+    readonly property int  _maxRpm:         228
+    readonly property real _metersPerRev:   0.158
+    function _cleanRpm(rpm) {
+        if (isNaN(rpm) || rpm <= 0) {
+            return 0
+        }
+        return Math.max(_minRpm, Math.min(_maxRpm, rpm))
+    }
+    function _rpmText(rpm) {
+        return qsTr("%1 RPM (about %2 m/s)").arg(rpm).arg((rpm * _metersPerRev / 60).toFixed(2))
+    }
+    readonly property bool _slowSpeedOn:    _serialWinchSettings.speedRpm > 0 && _serialWinchSettings.slowRpm > 0
+                                            && _serialWinchSettings.slowRpm < _serialWinchSettings.speedRpm
+    readonly property bool _speedProblem:   _serialWinchSettings.speedRpm > 0 && _serialWinchSettings.slowRpm > 0 && !_slowSpeedOn
+    readonly property string _speedText: {
+        var s = _serialWinchSettings
+        if (s.speedRpm <= 0) {
+            return qsTr("Winch speed 0: the winch keeps its own speed setting and the slow raise is done in short steps. Set %1-%2 RPM to control it.").arg(_minRpm).arg(_maxRpm)
+        }
+        if (_speedProblem) {
+            return qsTr("Slow speed must be lower than the winch speed; short steps are used instead.")
+        }
+        var t = qsTr("Lowering and raising at %1.").arg(_rpmText(s.speedRpm))
+        if (_slowSpeedOn) {
+            t += " " + qsTr("Final approach to the ground and the clear-hook raise at %1.").arg(_rpmText(s.slowRpm))
+        } else {
+            t += " " + qsTr("Slow speed 0: the clear-hook raise is done in short steps.")
+        }
+        return t + " " + qsTr("Speed is set while the winch is stopped and applies to the next move.")
+    }
+
     // Manual lowering: refuse moves that would pay out more than the rope length set
     function _manualLowerOk(toGround) {
         var max = _serialWinchSettings.ropeMax
@@ -109,6 +143,8 @@ ColumnLayout {
         property int    dwellSec:       3
         property real   clearMeters:    1.0     // raised slowly after touchdown so the hook clears the package
         property real   ropeMax:        0       // rope that may be paid out, 0 = not set (deliveries blocked)
+        property int    speedRpm:       0       // winch motor speed (registers 50012/50013), 0 = leave the winch setting
+        property int    slowRpm:        0       // final approach and clear-hook raise, 0 = raise in short steps instead
         // WinchController reads these keys too, and sends them to the bridge for mission deliveries
     }
 
@@ -614,6 +650,44 @@ ColumnLayout {
                     unitsLabel:         "m"
                     onEditingFinished:  if (acceptableInput) _serialWinchSettings.ropeMax = parseFloat(text)
                 }
+                QGCLabel { text: qsTr("Winch speed") }
+                QGCTextField {
+                    Layout.fillWidth:   true
+                    text:               _serialWinchSettings.speedRpm
+                    validator:          IntValidator { bottom: 0; top: root._maxRpm }
+                    showUnits:          true
+                    unitsLabel:         "RPM"
+                    onEditingFinished: {
+                        if (acceptableInput) {
+                            _serialWinchSettings.speedRpm = root._cleanRpm(parseInt(text))
+                            text = _serialWinchSettings.speedRpm
+                        }
+                    }
+                }
+                QGCLabel { text: qsTr("Slow speed") }
+                QGCTextField {
+                    Layout.fillWidth:   true
+                    enabled:            _serialWinchSettings.speedRpm > 0
+                    text:               _serialWinchSettings.slowRpm
+                    validator:          IntValidator { bottom: 0; top: root._maxRpm }
+                    showUnits:          true
+                    unitsLabel:         "RPM"
+                    onEditingFinished: {
+                        if (acceptableInput) {
+                            _serialWinchSettings.slowRpm = root._cleanRpm(parseInt(text))
+                            text = _serialWinchSettings.slowRpm
+                        }
+                    }
+                }
+            }
+
+            QGCLabel {
+                Layout.fillWidth:       true
+                wrapMode:               Text.WordWrap
+                Layout.preferredWidth:  root._cardWidth
+                font.pointSize:         ScreenTools.smallFontPointSize
+                color:                  root._speedProblem ? root._pal.warningText : root._pal.text
+                text:                   root._speedText
             }
 
             QGCLabel {

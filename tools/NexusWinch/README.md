@@ -34,8 +34,10 @@ Parameters created by the script:
 | `NXW_AUTO_RS` | 1 | raise after a delivery touchdown |
 | `NXW_CLR_LEN` | 1.0 | m raised slowly after touchdown so the hook clears the package (0 off) |
 | `NXW_ROPE_MAX` | 0 | m of rope the winch may pay out. Required: sequences are refused until it is set. Ground further than this is refused and lowering stops when it is reached |
+| `NXW_RPM` | 0 | winch motor speed, 38–228 RPM (0 = leave the winch's own setting) |
+| `NXW_SLOW_RPM` | 0 | slower speed for the last part of lowering and the clear-hook raise, below `NXW_RPM` (0 = raise in short steps) |
 
-The last six are copied from the Nexus winch card whenever Nexus is connected, so missions flown
+The last eight are copied from the Nexus winch card whenever Nexus is connected, so missions flown
 without a link use the values last set in Nexus.
 
 ## Companion computer (Python)
@@ -48,7 +50,7 @@ python3 nexus_winch_bridge.py --serial /dev/ttyUSB0 --mavlink udpout:127.0.0.1:1
 With mavlink-router, add a UDP endpoint for the bridge so it sees the flight controller
 (system id, `DISTANCE_SENSOR`) and Nexus. Options mirror the Lua parameters:
 `--failsafe-action`, `--failsafe-timeout`, `--telemetry-hz`, `--rf-orientation`, and the delivery
-defaults `--hook-offset`, `--margin`, `--dwell`, `--clear`, `--rope-max` (Nexus overrides these while
+defaults `--hook-offset`, `--margin`, `--dwell`, `--clear`, `--rope-max`, `--speed-rpm`, `--slow-rpm` (Nexus overrides these while
 connected). The bridge uses component id 169 (`MAV_COMP_ID_WINCH`).
 
 ## Delivery and pickup
@@ -66,10 +68,26 @@ reaches the ground. Then the bridge runs on board:
 2. Refuse if the ground is further below the hook than the rope length. While lowering, stop at
    the rope length even without a rangefinder reading.
 3. Lower fast to `rangefinder height − hook offset − margin`.
-4. Lower until touchdown (winch status "touched down" / "too light to lower").
+4. Lower until touchdown (winch status "touched down" / "too light to lower"), at the slow speed
+   when one is set.
 5. Wait (default 3 s) for the hook to release.
-6. Raise the first metre slowly, in 0.25 m steps, so the hook clears the package.
-7. Raise fully (can be turned off; missions always raise).
+6. Raise the first metre slowly so the hook clears the package: in one move at the slow speed
+   when one is set, otherwise in 0.25 m steps.
+7. Raise fully at the normal speed (can be turned off; missions always raise).
+
+**Winch speed** (winch card, Delivery settings). The XD winch sets the motor speed in RPM
+(registers 50012 rise and 50013 descent; 38–228 RPM is about 0.1–0.6 m/s, roughly 0.16 m of rope
+per turn, varying with how much rope is on the drum). It cannot change speed while it moves, so the
+bridges write the speed only while the winch is stopped, at points where it stops anyway: before
+lowering, at the fast-lowering target, at touchdown and after the slow raise, and never within
+0.5 s of a move command (telemetry lags). The winch keeps the setting, so the bridges read the
+registers first and write only a value that differs (a restart with unchanged settings writes
+nothing), then read it back. With a slow speed each delivery changes the registers four times;
+with only *Winch speed* set it is written once. The normal speed is restored whenever the winch is
+idle, so manual moves from the card use it too. If the winch does not answer the read or does not
+take a value, the bridge warns "speed control off" and the sequences carry on at the winch's own
+speed with the step raise, until the speeds are changed in Nexus. With *Winch speed* 0 the bridges
+never read or write these registers.
 
 **Pickup** lowers the empty hook the same way and waits at the ground. When the ground crew has
 attached the payload, press **Payload Attached, Raise**: the bridge lifts it slowly, then raises fully.
@@ -96,6 +114,12 @@ aircraft moves faster than 2 m/s with rope out, the bridge warns once.
 - A failed mission sequence raises the hook before the mission continues.
 
 ## Things to confirm on the real winch
+
+- The speed register write (function 0x10, `EB 10 01 C3 5C 01 02 [rpm:2] [crc:2]` for 50012) and read
+  (function 0x04, `EB 04 01 C3 5C 02 [crc:2]`) are built from the protocol's layouts; on the bench,
+  check there is no "speed control off" warning and that the speed changes.
+- Whether the winch stores the speed in flash on every write (four writes per delivery with a slow
+  speed set).
 
 - Whether "lower/raise by length" (10113/10114) moves *by* the length or *to* the length.
   The bridges assume *by* and subtract the rope already out.

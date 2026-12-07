@@ -9,12 +9,15 @@
     payload_type 0xA710  raw winch frame, exactly as on the serial wire (both directions)
     payload_type 0xA711  control, Nexus -> here:
                            0x01 keepalive [offset_cm u16][margin_cm u16][auto_raise u8][dwell_s u8]
-                                          [clear_cm u16][rope_max_cm u16]   (settings are optional)
+                                          [clear_cm u16][rope_max_cm u16][speed_rpm u8][slow_rpm u8]
+                                          (settings are optional)
                            0x02 delivery  [offset_cm u16][margin_cm u16][auto_raise u8][dwell_s u8]
-                                          [clear_cm u16][rope_max_cm u16]   (last two optional)
+                                          [clear_cm u16][rope_max_cm u16][speed_rpm u8][slow_rpm u8]
+                                          (the last four optional)
                            0x03 abort
                            0x04 telemetry rate [hz u8]
                            0x05 pickup    [offset_cm u16][margin_cm u16][clear_cm u16][rope_max_cm u16]
+                                          [speed_rpm u8][slow_rpm u8]   (speeds optional)
                            0x06 payload attached (pickup continues with the raise)
                          status, here -> Nexus, 1 Hz:
                            0x81 [ver][flags][seq][fs_act][rf_cm u16][target_cm u16]
@@ -58,6 +61,14 @@
     NXW_CLR_LEN  1.0   m raised slowly after touchdown so the hook clears the package (0 off)
     NXW_ROPE_MAX 0     m of rope the winch may pay out; sequences are refused until it is set, refuse
                        ground further than this and stop lowering when it is reached
+    NXW_RPM      0     winch motor speed 38-228 RPM, written to the winch (registers 50012/50013)
+                       while it is stopped; 0 leaves the winch's own setting
+    NXW_SLOW_RPM 0     slower speed for the final approach and the clear-hook raise, below NXW_RPM;
+                       0 raises in short steps instead
+  The winch keeps these values and cannot change them while it moves. The script reads them first
+  and writes only a value that differs, only while the winch is stopped and not just after a move
+  command, then reads it back. If the winch does not answer or does not take the value, speed
+  control is turned off (STATUSTEXT warning) and sequences use the winch's own speed.
 --]]
 
 local VERSION = 2
@@ -80,6 +91,8 @@ local REG_COMM_MODE = 10109
 local REG_ROPE_CUT = 10111
 local REG_RAISE_LEN = 10113
 local REG_LOWER_LEN = 10114
+local REG_RISE_SPEED = 50012      -- int16 RPM, kept by the winch, cannot be changed while it moves
+local REG_DESCENT_SPEED = 50013
 
 -- winch status codes
 local ST_HOLD, ST_CUT, ST_TOP, ST_BOTTOM, ST_RAISING, ST_LOWERING = 0, 1, 2, 3, 4, 5
@@ -94,10 +107,16 @@ local MOVING_SPEED = 2.0         -- m/s with rope out: warn
 local CLR_STEP = 0.25            -- m per slow raise step
 local CLR_PAUSE_MS = 700         -- pause between slow raise steps
 local PICKUP_MAX_WAIT_MS = 600000
+local SPEED_READBACK_MS = 200    -- after writing a speed register, before reading it back
+local SPEED_READ_TIMEOUT_MS = 500 -- no answer to a speed read in this time counts as a miss
+local SPEED_MOTION_GUARD_MS = 500 -- no speed writes this soon after a move command (telemetry lags)
+local SPEED_READ_MISSES = 3      -- unanswered reads before speed control is turned off
+local SPEED_WRITE_TRIES = 2      -- writes of one value that do not read back before it is turned off
+local RPM_MIN, RPM_MAX = 38, 228
 
 -- ---------------------------------------------------------------- parameters
 local PARAM_TABLE_KEY = 77
-assert(param:add_table(PARAM_TABLE_KEY, "NXW_", 12), "nexus_winch: could not add param table")
+assert(param:add_table(PARAM_TABLE_KEY, "NXW_", 14), "nexus_winch: could not add param table")
 param:add_param(PARAM_TABLE_KEY, 1, "ENABLE", 1)
 param:add_param(PARAM_TABLE_KEY, 2, "SER_IDX", 0)
 param:add_param(PARAM_TABLE_KEY, 3, "FS_ACT", 1)
@@ -110,6 +129,8 @@ param:add_param(PARAM_TABLE_KEY, 9, "DWELL", 3)
 param:add_param(PARAM_TABLE_KEY, 10, "AUTO_RS", 1)
 param:add_param(PARAM_TABLE_KEY, 11, "CLR_LEN", 1.0)
 param:add_param(PARAM_TABLE_KEY, 12, "ROPE_MAX", 0)
+param:add_param(PARAM_TABLE_KEY, 13, "RPM", 0)
+param:add_param(PARAM_TABLE_KEY, 14, "SLOW_RPM", 0)
 
 local NXW_ENABLE = Parameter("NXW_ENABLE")
 local NXW_SER_IDX = Parameter("NXW_SER_IDX")
@@ -123,6 +144,8 @@ local NXW_DWELL = Parameter("NXW_DWELL")
 local NXW_AUTO_RS = Parameter("NXW_AUTO_RS")
 local NXW_CLR_LEN = Parameter("NXW_CLR_LEN")
 local NXW_ROPE_MAX = Parameter("NXW_ROPE_MAX")
+local NXW_RPM = Parameter("NXW_RPM")
+local NXW_SLOW_RPM = Parameter("NXW_SLOW_RPM")
 
 local function my_sysid()
   return param:get("MAV_SYSID") or param:get("SYSID_THISMAV") or 1
@@ -197,7 +220,29 @@ local function cmd_len(reg, meters)
   return finalize(string.pack(">BBI2I2", 0xEB, 0x01, reg, cm))
 end
 
+-- read registers: EB 04 [addr] [reg:2] [count]
+local function read_regs(reg, count)
+  return finalize(string.pack(">BBBI2B", 0xEB, 0x04, 0x01, reg, count))
+end
+
+-- settings register: EB 10 [addr] [reg:2] [count] [bytes] [data...]
+local function set_reg(reg, value)
+  return finalize(string.pack(">BBBI2BBi2", 0xEB, 0x10, 0x01, reg, 1, 2, value))
+end
+
+local function clean_rpm(rpm)
+  rpm = math.floor((rpm or 0) + 0.5)
+  if rpm <= 0 then return 0 end
+  if rpm < RPM_MIN then return RPM_MIN elseif rpm > RPM_MAX then return RPM_MAX end
+  return rpm
+end
+
+local last_motion_ms = 0          -- last move command sent to the winch
+
 local function send_winch(frame)
+  if #frame >= 4 and frame:byte(2) == 0x01 and not (frame:byte(3) == (REG_COMM_MODE >> 8) and frame:byte(4) == (REG_COMM_MODE & 0xFF)) then
+    last_motion_ms = now_ms()      -- a move (or stop): hold off speed writes until telemetry shows it
+  end
   serial_write(frame)
 end
 
@@ -291,6 +336,19 @@ local seq_attach_wait_ms = 0      -- pickup: 0 waits for Nexus, otherwise raise 
 local seq_offset, seq_margin, seq_clear, seq_rope_max = 0.5, 0.5, 1.0, 0
 local clr_start_len = 0
 local clr_last_step_ms = 0
+local clr_sent_ms = 0             -- slow speed: when the single slow raise was sent (0 = not yet)
+local clr_done = false
+local ground_sent = false         -- lower-to-touchdown sent in SEQ_GROUND
+local ground_slow = false         -- SEQ_GROUND runs at the slow speed
+local seq_rpm, seq_slow_rpm = 0, 0
+-- winch speed registers as read back from the winch (nil = unknown, read before writing)
+local spd_rise, spd_desc = nil, nil
+local spd_read_ms = 0             -- time of the pending read (0 = none)
+local spd_next_ms = 0             -- no speed traffic before this time
+local spd_misses = 0
+local spd_tries = {}
+local spd_failed = false          -- speed control turned off (winch did not cooperate)
+local spd_cfg = nil               -- last rpm settings from Nexus, to retry after a change
 local moving_warned = false
 
 -- NAV_SCRIPT_TIME bookkeeping
@@ -319,13 +377,15 @@ local function set_if_changed(p, value)
   if math.abs(p:get() - value) > 0.001 then p:set_and_save(value) end
 end
 
-local function store_settings(offset_m, margin_m, auto_raise, dwell_s, clear_m, rope_max_m)
+local function store_settings(offset_m, margin_m, auto_raise, dwell_s, clear_m, rope_max_m, rpm, slow_rpm)
   set_if_changed(NXW_HOOK_OFS, offset_m)
   set_if_changed(NXW_MARGIN, margin_m)
   set_if_changed(NXW_AUTO_RS, auto_raise and 1 or 0)
   set_if_changed(NXW_DWELL, dwell_s)
   if clear_m then set_if_changed(NXW_CLR_LEN, clear_m) end
   if rope_max_m then set_if_changed(NXW_ROPE_MAX, rope_max_m) end
+  if rpm then set_if_changed(NXW_RPM, rpm) end
+  if slow_rpm then set_if_changed(NXW_SLOW_RPM, slow_rpm) end
 end
 
 -- ---------------------------------------------------------------- MAVLink
@@ -394,6 +454,79 @@ local function send_winch_status()
   send_all_chans(WINCH_STATUS_ID, payload)
 end
 
+-- ---------------------------------------------------------------- winch speed
+local function winch_moving()
+  return winch_status == ST_RAISING or winch_status == ST_LOWERING
+end
+
+local function slow_on()
+  return not spd_failed and seq_rpm > 0 and seq_slow_rpm > 0 and seq_slow_rpm < seq_rpm
+end
+
+local function speed_fail(reason)
+  if not spd_failed then
+    spd_failed = true
+    say(MAV_SEVERITY_WARNING, "speed control off: " .. reason)
+  end
+end
+
+-- rise and descent RPM the winch should be set to now, or nil to leave it alone
+local function speed_targets()
+  if spd_failed then return nil end
+  local running = seq_running()
+  local rpm, slow
+  if running then rpm, slow = seq_rpm, seq_slow_rpm
+  else rpm, slow = clean_rpm(NXW_RPM:get()), clean_rpm(NXW_SLOW_RPM:get()) end
+  if rpm <= 0 then return nil end
+  local rise, desc = rpm, rpm
+  if running and slow > 0 and slow < rpm then
+    if seq == SEQ_GROUND and ground_slow then desc = slow end
+    if seq == SEQ_CLEARING and not clr_done then rise = slow end
+  end
+  return rise, desc
+end
+
+-- keeps the winch speed registers at the wanted values: read first, write only a value that
+-- differs while the winch is stopped, then read it back
+local function apply_speeds()
+  local rise, desc = speed_targets()
+  if not rise then return end
+  local t = now_ms()
+  if t < spd_next_ms or t - winch_last_ms > 2000 or winch_moving() or status_is_fault(winch_status) then return end
+  if t - last_motion_ms < SPEED_MOTION_GUARD_MS then return end
+  if spd_read_ms ~= 0 then
+    if t - spd_read_ms < SPEED_READ_TIMEOUT_MS then return end
+    spd_read_ms = 0
+    spd_misses = spd_misses + 1
+    if spd_misses >= SPEED_READ_MISSES then speed_fail("winch does not answer the speed read") return end
+  end
+  if spd_rise == nil or spd_desc == nil then
+    send_winch(read_regs(REG_RISE_SPEED, 2))
+    spd_read_ms = t
+    return
+  end
+  for _, w in ipairs({ { REG_RISE_SPEED, rise, spd_rise }, { REG_DESCENT_SPEED, desc, spd_desc } }) do
+    local reg, want, have = w[1], w[2], w[3]
+    if have ~= want then
+      local key = reg * 1000 + want
+      local tries = spd_tries[key] or 0
+      if tries >= SPEED_WRITE_TRIES then speed_fail(string.format("winch did not take %d RPM", want)) return end
+      spd_tries[key] = tries + 1
+      send_winch(set_reg(reg, want))
+      spd_rise, spd_desc = nil, nil        -- read back before trusting it
+      spd_next_ms = t + SPEED_READBACK_MS
+      return
+    end
+  end
+  spd_tries = {}
+end
+
+local function speeds_ready()
+  local rise, desc = speed_targets()
+  if not rise then return true end
+  return spd_rise == rise and spd_desc == desc and spd_read_ms == 0 and now_ms() >= spd_next_ms
+end
+
 -- ---------------------------------------------------------------- sequence
 local function nst_finish()
   if nst_id ~= nil then
@@ -421,6 +554,13 @@ local function seq_fail(reason)
   seq_finish(SEQ_FAILED)
 end
 
+-- lower until touchdown; the command goes out once the speed registers are set
+local function enter_ground(slow)
+  ground_slow = slow
+  ground_sent = false
+  seq, seq_t0 = SEQ_GROUND, now_ms()
+end
+
 -- first step once the aircraft holds position
 local function seq_begin_lower()
   seq_t0 = now_ms()
@@ -443,11 +583,11 @@ local function seq_begin_lower()
     say(MAV_SEVERITY_WARNING, "rangefinder not healthy, lowering to touchdown only")
   end
   seq_target = 0
-  send_winch(cmd_byte(REG_LOWER_BOTTOM, 0xFF))
-  seq = SEQ_GROUND
+  enter_ground(false)
 end
 
--- opts: pickup, mission, settle_timeout_ms, offset, margin, auto_raise, dwell_s, clear, rope_max, attach_wait_s
+-- opts: pickup, mission, settle_timeout_ms, offset, margin, auto_raise, dwell_s, clear, rope_max, attach_wait_s,
+--       rpm, slow_rpm
 local function seq_start(opts)
   if now_ms() - winch_last_ms > 2000 then
     say(MAV_SEVERITY_WARNING, "no winch data, sequence not started")
@@ -467,6 +607,8 @@ local function seq_start(opts)
   seq_clear = opts.clear or NXW_CLR_LEN:get()
   seq_rope_max = opts.rope_max or NXW_ROPE_MAX:get()
   seq_attach_wait_ms = math.floor((opts.attach_wait_s or 0) * 1000)
+  seq_rpm = clean_rpm(opts.rpm or NXW_RPM:get())
+  seq_slow_rpm = clean_rpm(opts.slow_rpm or NXW_SLOW_RPM:get())
   if seq_rope_max <= 0 then
     say(MAV_SEVERITY_WARNING, "rope length not set (Nexus winch card or NXW_ROPE_MAX), sequence not started")
     return false
@@ -485,6 +627,8 @@ local function seq_start_clearing(t)
   if seq_clear > 0.05 and rope_len > 0.3 then
     clr_start_len = rope_len
     clr_last_step_ms = 0
+    clr_sent_ms = 0
+    clr_done = false
     seq, seq_t0 = SEQ_CLEARING, t
   else
     send_winch(cmd_byte(REG_RAISE_FULL, 0xFF))
@@ -530,7 +674,7 @@ local function seq_update()
   if seq == SEQ_SETTLE then
     if speed < SETTLE_SPEED then
       seq_settled_since = seq_settled_since or t
-      if t - seq_settled_since >= SETTLE_HOLD_MS then seq_begin_lower() end
+      if t - seq_settled_since >= SETTLE_HOLD_MS and speeds_ready() then seq_begin_lower() end
     else
       seq_settled_since = nil
       if elapsed > seq_settle_timeout then
@@ -541,12 +685,27 @@ local function seq_update()
     if winch_status == ST_BOTTOM or winch_status == ST_TOO_LIGHT then
       seq, seq_t0 = (seq_pickup and SEQ_ATTACH or SEQ_TOUCHED), t
     elseif rope_len >= seq_target - 0.15 or (winch_status == ST_HOLD and elapsed > 2000) then
-      send_winch(cmd_byte(REG_LOWER_BOTTOM, 0xFF))
-      seq, seq_t0 = SEQ_GROUND, t
+      if not slow_on() then
+        send_winch(cmd_byte(REG_LOWER_BOTTOM, 0xFF))
+        seq, seq_t0 = SEQ_GROUND, t
+        ground_slow, ground_sent = false, true
+      elseif not winch_moving() then
+        -- stopped at the fast target: switch to the slow speed for the last part
+        enter_ground(true)
+      end
     elseif elapsed > 120000 then
       seq_fail("timeout lowering")
     end
   elseif seq == SEQ_GROUND then
+    if not ground_sent then
+      if speeds_ready() then
+        send_winch(cmd_byte(REG_LOWER_BOTTOM, 0xFF))
+        ground_sent, seq_t0 = true, t
+      elseif elapsed > 5000 then
+        speed_fail("could not set the winch speed in time")
+      end
+      return
+    end
     if winch_status == ST_BOTTOM or winch_status == ST_TOO_LIGHT then
       say(MAV_SEVERITY_INFO, string.format("touchdown at %.2fm", rope_len))
       if seq_pickup then
@@ -576,6 +735,23 @@ local function seq_update()
       if seq_attach_wait_ms == 0 then say(MAV_SEVERITY_WARNING, "no payload confirmation, raising") end
       seq_start_clearing(t)
     end
+  elseif seq == SEQ_CLEARING and slow_on() then
+    -- one move at the slow speed, then back to the normal speed for the full raise
+    local raised = clr_start_len - rope_len
+    if not clr_done then
+      if clr_sent_ms == 0 then
+        if speeds_ready() then
+          send_winch(cmd_len(REG_RAISE_LEN, seq_clear))
+          clr_sent_ms = t
+        end
+      elseif not winch_moving() and (raised >= seq_clear - 0.05 or rope_len < 0.3 or t - clr_sent_ms > 1500) then
+        clr_done = true           -- the raise-by-length move has ended
+      end
+    elseif speeds_ready() and not winch_moving() then
+      send_winch(cmd_byte(REG_RAISE_FULL, 0xFF))
+      seq, seq_t0 = SEQ_RAISING, t
+    end
+    if seq == SEQ_CLEARING and elapsed > 90000 then seq_fail("timeout raising slowly") end
   elseif seq == SEQ_CLEARING then
     -- raise in short steps so the hook comes up slowly and does not snag the package
     local raised = clr_start_len - rope_len
@@ -700,7 +876,16 @@ local function handle_ctrl(data, chan, sysid)
     end
     if #data >= 11 then
       local offset_cm, margin_cm, auto_raise, dwell, clear_cm, rope_cm = string.unpack("<I2I2BBI2I2", data, 2)
-      store_settings(offset_cm / 100, margin_cm / 100, auto_raise ~= 0, dwell, clear_cm / 100, rope_cm / 100)
+      local rpm, slow_rpm
+      if #data >= 13 then
+        rpm, slow_rpm = clean_rpm(data:byte(12)), clean_rpm(data:byte(13))
+        local key = rpm * 1000 + slow_rpm
+        if spd_cfg ~= nil and spd_cfg ~= key then
+          spd_failed, spd_tries, spd_misses = false, {}, 0   -- new speeds from Nexus: try again
+        end
+        spd_cfg = key
+      end
+      store_settings(offset_cm / 100, margin_cm / 100, auto_raise ~= 0, dwell, clear_cm / 100, rope_cm / 100, rpm, slow_rpm)
     end
   elseif cmd == 0x02 and #data >= 7 then
     local offset_cm, margin_cm, auto_raise, dwell = string.unpack("<I2I2BB", data, 2)
@@ -709,6 +894,7 @@ local function handle_ctrl(data, chan, sysid)
       local clear_cm, rope_cm = string.unpack("<I2I2", data, 8)
       opts.clear, opts.rope_max = clear_cm / 100, rope_cm / 100
     end
+    if #data >= 13 then opts.rpm, opts.slow_rpm = data:byte(12), data:byte(13) end
     seq_start(opts)
   elseif cmd == 0x03 then
     seq_abort("sequence aborted")
@@ -716,7 +902,9 @@ local function handle_ctrl(data, chan, sysid)
     tlm_rate_override = data:byte(2)
   elseif cmd == 0x05 and #data >= 9 then
     local offset_cm, margin_cm, clear_cm, rope_cm = string.unpack("<I2I2I2I2", data, 2)
-    seq_start({ pickup = true, offset = offset_cm / 100, margin = margin_cm / 100, clear = clear_cm / 100, rope_max = rope_cm / 100 })
+    local opts = { pickup = true, offset = offset_cm / 100, margin = margin_cm / 100, clear = clear_cm / 100, rope_max = rope_cm / 100 }
+    if #data >= 11 then opts.rpm, opts.slow_rpm = data:byte(10), data:byte(11) end
+    seq_start(opts)
   elseif cmd == 0x06 then
     if seq == SEQ_ATTACH then
       say(MAV_SEVERITY_INFO, "payload attached, raising")
@@ -795,6 +983,10 @@ on_frame = function(f, unstuffed)
       end
     end
   end
+  if f[2] == 0x03 and #f >= 13 and ((f[4] << 8) | f[5]) == REG_RISE_SPEED and f[7] >= 4 then
+    spd_rise, spd_desc = s16(f[8], f[9]), s16(f[10], f[11])
+    spd_read_ms, spd_misses = 0, 0
+  end
   if fwd then send_to_gcs(PT_RAW, stuff(unstuffed)) end
 end
 
@@ -837,6 +1029,7 @@ local function update()
   check_nav_script_time()
   check_mission_do_winch()
   seq_update()
+  apply_speeds()
   check_failsafe()
 
   if t - last_status_ms >= 1000 then
