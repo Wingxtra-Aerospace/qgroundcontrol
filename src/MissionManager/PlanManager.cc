@@ -417,6 +417,12 @@ void PlanManager::_handleMissionItem(const mavlink_message_t& message)
        return;
     }
 
+    // Items another onboard component asked for (e.g. the winch bridge reading the active item) are not ours
+    if (missionItem.target_component != 0 && missionItem.target_component != MAVLinkProtocol::getComponentId()) {
+       qCDebug(PlanManagerLog) << QStringLiteral("_handleMissionItem %1 dropping item for component").arg(_planTypeString()) << missionItem.target_component;
+       return;
+    }
+
     // We don't support editing ALT_INT frames so change on the way in.
     if (frame == MAV_FRAME_GLOBAL_INT) {
         frame = MAV_FRAME_GLOBAL;

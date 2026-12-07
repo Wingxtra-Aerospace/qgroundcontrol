@@ -16,7 +16,7 @@ live winch data and the serial controls as soon as a bridge is heard.
 1. Wire winch TX → FC RX, winch RX → FC TX, GND → GND on a spare UART (check voltage levels).
 2. Set `SCR_ENABLE = 1`, `SERIALx_PROTOCOL = 28` (Scripting), `SERIALx_BAUD = 115` on that port. Reboot.
 3. Copy `nexus_winch.lua` to `APM/scripts/` on the SD card (or upload with MAVFTP). Reboot.
-4. The vehicle should report `Winch: bridge v1 started`.
+4. The vehicle should report `Winch: bridge v2 started`.
 
 Parameters created by the script:
 
@@ -28,6 +28,15 @@ Parameters created by the script:
 | `NXW_FS_TMO` | 5 | seconds without Nexus before the failsafe acts |
 | `NXW_TLM_HZ` | 5 | telemetry frames per second forwarded to Nexus (the winch sends 10) |
 | `NXW_RF_ORNT` | 25 | rangefinder orientation used for deliveries (25 = down) |
+| `NXW_HOOK_OFS` | 0.5 | m, rangefinder to hook bottom when fully raised |
+| `NXW_MARGIN` | 0.5 | m, fast lowering stops this far above the ground |
+| `NXW_DWELL` | 3 | s, wait at touchdown before raising |
+| `NXW_AUTO_RS` | 1 | raise after a delivery touchdown |
+| `NXW_CLR_LEN` | 1.0 | m raised slowly after touchdown so the hook clears the package (0 off) |
+| `NXW_ROPE_MAX` | 0 | m of usable rope; deliveries refuse ground further than this (0 no check) |
+
+The last six are copied from the Nexus winch card whenever Nexus is connected, so missions flown
+without a link use the values last set in Nexus.
 
 ## Companion computer (Python)
 
@@ -38,18 +47,46 @@ python3 nexus_winch_bridge.py --serial /dev/ttyUSB0 --mavlink udpout:127.0.0.1:1
 
 With mavlink-router, add a UDP endpoint for the bridge so it sees the flight controller
 (system id, `DISTANCE_SENSOR`) and Nexus. Options mirror the Lua parameters:
-`--failsafe-action`, `--failsafe-timeout`, `--telemetry-hz`, `--rf-orientation`.
+`--failsafe-action`, `--failsafe-timeout`, `--telemetry-hz`, `--rf-orientation`, and the delivery
+defaults `--hook-offset`, `--margin`, `--dwell`, `--clear`, `--rope-max` (Nexus overrides these while
+connected). The bridge uses component id 169 (`MAV_COMP_ID_WINCH`).
 
-## Delivery with the rangefinder
+## Delivery and pickup
 
-**Start Delivery** in Nexus sends the hook offset and margin to the bridge, which then runs on board:
+**Start Delivery** in Nexus checks the aircraft is holding position (under 1 m/s) and, if a usable
+rope length is set, that the rope reaches the ground. Then the bridge runs on board:
 
-1. Lower fast to `rangefinder height − hook offset − margin`.
-2. Lower until touchdown (winch status "touched down" / "too light to lower").
-3. Wait (default 3 s) for the hook to release, then raise fully (can be turned off).
+1. Wait for the aircraft to hold position (below 0.5 m/s for 1.5 s, up to 20 s).
+2. Refuse if the ground is further below the hook than the usable rope.
+3. Lower fast to `rangefinder height − hook offset − margin`.
+4. Lower until touchdown (winch status "touched down" / "too light to lower").
+5. Wait (default 3 s) for the hook to release.
+6. Raise the first metre slowly, in 0.25 m steps, so the hook clears the package.
+7. Raise fully (can be turned off; missions always raise).
+
+**Pickup** lowers the empty hook the same way and waits at the ground. When the ground crew has
+attached the payload, press **Payload Attached, Raise**: the bridge lifts it slowly, then raises fully.
 
 **Hook offset** is the distance from the rangefinder down to the bottom of the hook (or payload)
-when fully raised. Any manual winch command from Nexus cancels a running delivery.
+when fully raised. Any manual winch command from Nexus cancels a running sequence. If the
+aircraft moves faster than 2 m/s with rope out, the bridge warns once.
+
+## Missions and standard MAVLink
+
+- **Winch delivery / pickup** (Plan view, `MAV_CMD_NAV_SCRIPT_TIME`, command 1 delivery, 2 pickup):
+  the aircraft holds position while the sequence runs, then the mission continues. *Wait* is the
+  time at touchdown for a delivery, or the time at the ground before raising for a pickup (0 = wait
+  for **Payload Attached** in Nexus, up to 10 minutes). Keep *Time limit* longer than the
+  sequence: if the item ends first, the bridge raises the hook and stops. With the Lua bridge the
+  item ends as soon as the sequence is done; the companion bridge moves the mission on to the next
+  item itself.
+- **Winch** (`MAV_CMD_DO_WINCH`, in a mission or as a command): stop, lower/raise by length, lower
+  to touchdown / raise fully (rate sign), deliver, pickup ("load payload"), raise fully, cut rope
+  ("abandon line"). A DO command starts when the waypoint before it starts, so deliver and pickup
+  wait up to 60 s for the aircraft to stop first; prefer the plan item above. With the Lua bridge
+  the autopilot itself also answers the command (reporting that it has no winch).
+- Both bridges send `WINCH_STATUS` at 1 Hz for other ground stations and logs.
+- A failed mission sequence raises the hook before the mission continues.
 
 ## Things to confirm on the real winch
 

@@ -545,6 +545,8 @@ QList<MAV_CMD> APMFirmwarePlugin::supportedMissionCommands(QGCMAVLink::VehicleCl
         MAV_CMD_DO_GRIPPER,
         MAV_CMD_DO_GUIDED_LIMITS,
         MAV_CMD_DO_AUTOTUNE_ENABLE,
+        MAV_CMD_DO_WINCH,
+        MAV_CMD_NAV_SCRIPT_TIME,     // Nexus serial winch delivery / pickup
     };
 
     QList<MAV_CMD> vtolCommands = {

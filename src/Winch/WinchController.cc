@@ -11,6 +11,8 @@
 #include "Vehicle.h"
 #include "VehicleLinkManager.h"
 
+#include <QtCore/QSettings>
+
 QGC_LOGGING_CATEGORY(WinchControllerLog, "qgc.winch.winchcontroller")
 
 namespace
@@ -27,6 +29,11 @@ void _appendLe16(QByteArray &d, quint16 v)
 {
     d.append(static_cast<char>(v & 0xFF));
     d.append(static_cast<char>(v >> 8));
+}
+
+void _appendCm(QByteArray &d, double meters)
+{
+    _appendLe16(d, static_cast<quint16>(qBound(0, qRound(meters * 100.0), 65535)));
 }
 } // namespace
 
@@ -54,14 +61,19 @@ void WinchController::setModel(int model)
 
 QString WinchController::sequenceStateText() const
 {
+    const QString prefix = _sequenceFromMission ? tr("Mission: ") : QString();
     switch (_sequenceState) {
     case 0: return tr("Idle");
-    case 1: return tr("Lowering to %1 m").arg(_sequenceTarget, 0, 'f', 1);
-    case 2: return tr("Lowering to touchdown");
-    case 3: return tr("Touched down, waiting for release");
-    case 4: return tr("Raising");
-    case 5: return tr("Delivery complete");
+    case 1: return prefix + tr("Lowering to %1 m").arg(_sequenceTarget, 0, 'f', 1);
+    case 2: return prefix + tr("Lowering to touchdown");
+    case 3: return prefix + tr("Touched down, waiting for release");
+    case 4: return prefix + tr("Raising");
+    case 5: return _lastStartWasPickup ? tr("Pickup complete") : tr("Delivery complete");
+    case 6: return prefix + tr("Raising slowly to clear the hook");
+    case 7: return prefix + tr("Hook at the ground, waiting for the payload");
+    case 8: return prefix + tr("Raising the hook after a failure");
     case 9: return tr("Stopped: sequence failed");
+    case 10: return prefix + tr("Waiting for the aircraft to hold position");
     default: return tr("State %1").arg(_sequenceState);
     }
 }
@@ -143,6 +155,7 @@ void WinchController::_handleCtrl(const QByteArray &payload)
         _sequenceState = static_cast<uint8_t>(payload[3]);
         _failsafeAction = static_cast<uint8_t>(payload[4]);
         _rangefinderOk = (flags & 0x02) != 0;
+        _sequenceFromMission = (flags & 0x04) != 0;
         _rangefinderDistance = _le16(payload, 5) / 100.0;
         _sequenceTarget = _le16(payload, 7) / 100.0;
         emit bridgeStatusChanged();
@@ -165,7 +178,7 @@ void WinchController::_timerTick()
     }
     if (_bridgeConnected) {
         // Tells the bridge Nexus is still there; it runs its link loss failsafe when these stop
-        _sendCtrl(WinchTunnel::kCmdKeepalive);
+        _sendCtrl(WinchTunnel::kCmdKeepalive, _deliverySettingsArgs());
     }
 }
 
@@ -271,18 +284,61 @@ void WinchController::cutRope()
     _sendRaw(WinchProtocol::buildByteCommand(WinchProtocol::kRegRopeCut, 0xFF), tr("ROPE CUT sent."));
 }
 
-void WinchController::smartLower(double hookOffsetMeters, double marginMeters, bool autoRetract, int dwellSec)
+void WinchController::smartLower(double hookOffsetMeters, double marginMeters, bool autoRetract, int dwellSec,
+                                 double clearMeters, double ropeMaxMeters)
 {
     if (!_canCommand()) {
         return;
     }
     QByteArray args;
-    _appendLe16(args, static_cast<quint16>(qBound(0, qRound(hookOffsetMeters * 100.0), 65535)));
-    _appendLe16(args, static_cast<quint16>(qBound(0, qRound(marginMeters * 100.0), 65535)));
+    _appendCm(args, hookOffsetMeters);
+    _appendCm(args, marginMeters);
     args.append(static_cast<char>(autoRetract ? 1 : 0));
     args.append(static_cast<char>(qBound(0, dwellSec, 255)));
+    _appendCm(args, clearMeters);
+    _appendCm(args, ropeMaxMeters);
+    _lastStartWasPickup = false;
     _sendCtrl(WinchTunnel::kCmdSmartLower, args);
-    _setLastCommandText(tr("Rangefinder delivery started on board."));
+    _setLastCommandText(tr("Delivery started on board."));
+}
+
+void WinchController::pickup(double hookOffsetMeters, double marginMeters, double clearMeters, double ropeMaxMeters)
+{
+    if (!_canCommand()) {
+        return;
+    }
+    QByteArray args;
+    _appendCm(args, hookOffsetMeters);
+    _appendCm(args, marginMeters);
+    _appendCm(args, clearMeters);
+    _appendCm(args, ropeMaxMeters);
+    _lastStartWasPickup = true;
+    _sendCtrl(WinchTunnel::kCmdPickup, args);
+    _setLastCommandText(tr("Pickup started on board."));
+}
+
+void WinchController::payloadAttached()
+{
+    if (!_canCommand()) {
+        return;
+    }
+    _sendCtrl(WinchTunnel::kCmdPayloadAttached);
+    _setLastCommandText(tr("Payload attached, raising."));
+}
+
+QByteArray WinchController::_deliverySettingsArgs()
+{
+    // Same keys and defaults as the Settings block in FlyViewWinchControlPanel.qml
+    QSettings settings;
+    settings.beginGroup(QStringLiteral("SerialWinch"));
+    QByteArray args;
+    _appendCm(args, settings.value(QStringLiteral("hookOffset"), 0.5).toDouble());
+    _appendCm(args, settings.value(QStringLiteral("groundMargin"), 0.5).toDouble());
+    args.append(static_cast<char>(settings.value(QStringLiteral("autoRaise"), true).toBool() ? 1 : 0));
+    args.append(static_cast<char>(qBound(0, settings.value(QStringLiteral("dwellSec"), 3).toInt(), 255)));
+    _appendCm(args, settings.value(QStringLiteral("clearMeters"), 1.0).toDouble());
+    _appendCm(args, settings.value(QStringLiteral("ropeMax"), 0.0).toDouble());
+    return args;
 }
 
 void WinchController::abortSequence()

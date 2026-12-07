@@ -33,10 +33,13 @@ constexpr uint16_t kPayloadRaw = 0xA710;
 constexpr uint16_t kPayloadCtrl = 0xA711;
 
 // Nexus -> bridge
-constexpr uint8_t kCmdKeepalive = 0x01;     // no args, 1 Hz while Nexus sees the bridge
-constexpr uint8_t kCmdSmartLower = 0x02;    // [offset_cm u16 LE][margin_cm u16 LE][auto_retract u8][dwell_s u8]
+constexpr uint8_t kCmdKeepalive = 0x01;     // 1 Hz while Nexus sees the bridge, carries the delivery settings:
+                                            // [offset_cm u16][margin_cm u16][auto_raise u8][dwell_s u8][clear_cm u16][rope_max_cm u16]
+constexpr uint8_t kCmdSmartLower = 0x02;    // [offset_cm u16][margin_cm u16][auto_raise u8][dwell_s u8][clear_cm u16][rope_max_cm u16]
 constexpr uint8_t kCmdAbort = 0x03;         // stop winch, cancel sequence
 constexpr uint8_t kCmdTelemRate = 0x04;     // [hz u8] telemetry forward rate
+constexpr uint8_t kCmdPickup = 0x05;        // [offset_cm u16][margin_cm u16][clear_cm u16][rope_max_cm u16]
+constexpr uint8_t kCmdPayloadAttached = 0x06; // pickup: payload is on the hook, raise
 
 // bridge -> Nexus
 constexpr uint8_t kMsgStatus = 0x81;        // see WinchController::_handleBridgeStatus
@@ -80,6 +83,8 @@ class WinchController : public QObject
     Q_PROPERTY(double   rangefinderDistance     READ rangefinderDistance    NOTIFY bridgeStatusChanged)
     Q_PROPERTY(double   sequenceTarget          READ sequenceTarget         NOTIFY bridgeStatusChanged)
     Q_PROPERTY(int      failsafeAction          READ failsafeAction         NOTIFY bridgeStatusChanged)
+    Q_PROPERTY(bool     sequenceFromMission     READ sequenceFromMission    NOTIFY bridgeStatusChanged)
+    Q_PROPERTY(bool     waitingForPayload       READ waitingForPayload      NOTIFY bridgeStatusChanged)
 
     Q_PROPERTY(QString  lastCommandText         READ lastCommandText        NOTIFY lastCommandTextChanged)
 
@@ -117,7 +122,11 @@ public:
 
     int sequenceState() const { return _sequenceState; }
     QString sequenceStateText() const;
-    bool sequenceActive() const { return _sequenceState >= 1 && _sequenceState <= 4; }
+    /// Bridge sequence states: 0 idle, 1 fast lower, 2 lower to touchdown, 3 touched down, 4 raising, 5 done,
+    /// 6 slow raise to clear the hook, 7 pickup waiting for payload, 8 raising after a failure, 9 failed, 10 waiting to hold position
+    bool sequenceActive() const { return _sequenceState != 0 && _sequenceState != 5 && _sequenceState != 9; }
+    bool sequenceFromMission() const { return _sequenceFromMission; }
+    bool waitingForPayload() const { return _sequenceState == 7; }
     bool rangefinderOk() const { return _rangefinderOk; }
     double rangefinderDistance() const { return _rangefinderDistance; }
     double sequenceTarget() const { return _sequenceTarget; }
@@ -133,8 +142,13 @@ public:
     Q_INVOKABLE void zeroRopeLength();
     Q_INVOKABLE void cutterCheck();
     Q_INVOKABLE void cutRope();
-    /// Rangefinder delivery run by the onboard bridge: fast lower to (height - hookOffset - margin), then lower to touchdown
-    Q_INVOKABLE void smartLower(double hookOffsetMeters, double marginMeters, bool autoRetract, int dwellSec);
+    /// Rangefinder delivery run by the onboard bridge: fast lower to (height - hookOffset - margin), then lower to touchdown,
+    /// wait, raise clearMeters slowly, then raise fully. ropeMaxMeters > 0 refuses ground the rope cannot reach.
+    Q_INVOKABLE void smartLower(double hookOffsetMeters, double marginMeters, bool autoRetract, int dwellSec,
+                                double clearMeters = 0, double ropeMaxMeters = 0);
+    /// Lower the empty hook to the ground and wait for payloadAttached(), then raise slowly and fully
+    Q_INVOKABLE void pickup(double hookOffsetMeters, double marginMeters, double clearMeters, double ropeMaxMeters);
+    Q_INVOKABLE void payloadAttached();
     Q_INVOKABLE void abortSequence();
 
 signals:
@@ -156,6 +170,9 @@ private:
     void _sendCtrl(uint8_t cmd, const QByteArray &args = QByteArray());
     void _setLastCommandText(const QString &text);
     bool _canCommand();
+    /// Delivery settings from the winch card (QSettings group SerialWinch), sent with every keepalive so
+    /// mission deliveries flown without a link use them
+    static QByteArray _deliverySettingsArgs();
 
     Vehicle *_vehicle = nullptr;
     QTimer _timer;
@@ -174,6 +191,8 @@ private:
     double _rangefinderDistance = 0;
     double _sequenceTarget = 0;
     int _failsafeAction = 0;
+    bool _sequenceFromMission = false;
+    bool _lastStartWasPickup = false;
     int _lastNotifiedStatus = -1;
     int _lastNotifiedMotorStatus = -1;
     QString _lastCommandText;

@@ -1084,6 +1084,68 @@
             }
         },
         {
+            "id":                   42702,
+            "rawName":              "MAV_CMD_NAV_SCRIPT_TIME",
+            "friendlyName":         "Winch delivery / pickup",
+            "description":          "Nexus serial winch. The aircraft holds position while the winch delivers or picks up, then the mission continues. Delivery: lower to touchdown, wait, raise slowly to clear the hook, raise fully. Pickup: lower the empty hook, wait for the payload, then raise.",
+            "specifiesCoordinate":  false,
+            "friendlyEdit":         true,
+            "category":             "Basic",
+            "param1": {
+                "label":            "Action",
+                "enumStrings":      "Delivery,Pickup",
+                "enumValues":       "1,2",
+                "default":          1
+            },
+            "param2": {
+                "label":            "Time limit",
+                "units":            "secs",
+                "default":          240,
+                "decimalPlaces":    0,
+                "min":              0,
+                "max":              255
+            },
+            "param3": {
+                "label":            "Wait",
+                "units":            "secs",
+                "default":          0,
+                "decimalPlaces":    0,
+                "min":              0
+            }
+        },
+        {
+            "id":                   42600,
+            "rawName":              "MAV_CMD_DO_WINCH",
+            "friendlyName":         "Winch",
+            "description":          "Standard winch command. Starts when the waypoint before it starts; deliver and load payload wait for the aircraft to stop first.",
+            "specifiesCoordinate":  false,
+            "friendlyEdit":         true,
+            "category":             "Advanced",
+            "param1": {
+                "label":            "Winch",
+                "default":          1,
+                "decimalPlaces":    0
+            },
+            "param2": {
+                "label":            "Action",
+                "enumStrings":      "Stop,Lower or raise by length,Lower or raise,Lock,Deliver,Hold,Raise fully,Load line,Cut rope,Pick up payload",
+                "enumValues":       "0,1,2,3,4,5,6,7,8,9",
+                "default":          4
+            },
+            "param3": {
+                "label":            "Length",
+                "units":            "m",
+                "default":          0,
+                "decimalPlaces":    2
+            },
+            "param4": {
+                "label":            "Rate",
+                "units":            "m/s",
+                "default":          0,
+                "decimalPlaces":    2
+            }
+        },
+        {
             "id":                   212,
             "rawName":              "MAV_CMD_DO_AUTOTUNE_ENABLE",
             "friendlyName":         "AutoTune Enable",

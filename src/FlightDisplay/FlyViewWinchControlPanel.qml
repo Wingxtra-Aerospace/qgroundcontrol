@@ -80,6 +80,56 @@ ColumnLayout {
         property real   groundMargin:   0.5     // fast lowering stops this far above the ground
         property bool   autoRaise:      true
         property int    dwellSec:       3
+        property real   clearMeters:    1.0     // raised slowly after touchdown so the hook clears the package
+        property real   ropeMax:        0       // usable rope, 0 = not set (no reach check)
+        // WinchController reads these keys too, and sends them to the bridge for mission deliveries
+    }
+
+    // Checks before a delivery or pickup. Hard problems refuse, soft ones ask to start anyway.
+    function _startSequence(pickup) {
+        var title = pickup ? qsTr("Pickup") : qsTr("Delivery")
+        var v = _activeVehicle
+        var refuse = []
+        var ask = []
+        var speed = v ? v.groundSpeed.rawValue : 0
+        if (v && v.flying && speed > 1.0) {
+            refuse.push(qsTr("The aircraft is moving at %1 m/s. Hold position over the drop point first.").arg(speed.toFixed(1)))
+        }
+        if (_winch.rangefinderOk && _serialWinchSettings.ropeMax > 0) {
+            var reach = _winch.rangefinderDistance - _serialWinchSettings.hookOffset
+            if (reach > _serialWinchSettings.ropeMax + 0.05) {
+                refuse.push(qsTr("The ground is %1 m below the hook, but the rope only reaches %2 m. Descend first.")
+                            .arg(reach.toFixed(1)).arg(_serialWinchSettings.ropeMax.toFixed(1)))
+            }
+        }
+        if (refuse.length > 0) {
+            mainWindow.showMessageDialog(title, refuse.join("\n\n"), Dialog.Ok)
+            return
+        }
+        if (v && !v.flying) {
+            ask.push(qsTr("The aircraft is not flying."))
+        }
+        if (!_winch.rangefinderOk) {
+            ask.push(qsTr("No rangefinder reading: the hook lowers at touchdown speed all the way and the rope reach is not checked."))
+        }
+        if (_winch.ropeLength > 0.3) {
+            ask.push(qsTr("%1 m of rope is already out.").arg(_winch.ropeLength.toFixed(1)))
+        }
+        var start = function() {
+            if (pickup) {
+                _winch.pickup(_serialWinchSettings.hookOffset, _serialWinchSettings.groundMargin,
+                              _serialWinchSettings.clearMeters, _serialWinchSettings.ropeMax)
+            } else {
+                _winch.smartLower(_serialWinchSettings.hookOffset, _serialWinchSettings.groundMargin,
+                                  _serialWinchSettings.autoRaise, _serialWinchSettings.dwellSec,
+                                  _serialWinchSettings.clearMeters, _serialWinchSettings.ropeMax)
+            }
+        }
+        if (ask.length > 0) {
+            mainWindow.showMessageDialog(title, ask.join("\n\n") + "\n\n" + qsTr("Start anyway?"), Dialog.Yes | Dialog.Cancel, start)
+        } else {
+            start()
+        }
     }
 
     Binding {
@@ -421,20 +471,43 @@ ColumnLayout {
             }
         }
 
-        // ---- delivery
+        // ---- delivery and pickup
+        RowLayout {
+            Layout.fillWidth:   true
+            spacing:            root._fw * 0.5
+            visible:            !root._winch || !root._winch.sequenceActive
+
+            QGCButton {
+                Layout.fillWidth:       true
+                Layout.preferredWidth:  2
+                primary:                true
+                text:                   qsTr("Start Delivery")
+                enabled:                root._winchData
+                onClicked:              root._startSequence(false)
+            }
+            QGCButton {
+                Layout.fillWidth:       true
+                Layout.preferredWidth:  1
+                text:                   qsTr("Pickup")
+                enabled:                root._winchData
+                onClicked:              root._startSequence(true)
+            }
+        }
+
+        // pickup: the ground crew has hooked the payload on
         QGCButton {
             Layout.fillWidth:   true
-            primary:            !root._winch || !root._winch.sequenceActive
-            text:               root._winch && root._winch.sequenceActive ? qsTr("Abort Delivery") : qsTr("Start Delivery")
-            enabled:            root._winchData
-            onClicked: {
-                if (root._winch.sequenceActive) {
-                    root._winch.abortSequence()
-                } else {
-                    root._winch.smartLower(_serialWinchSettings.hookOffset, _serialWinchSettings.groundMargin,
-                                           _serialWinchSettings.autoRaise, _serialWinchSettings.dwellSec)
-                }
-            }
+            visible:            root._winch !== null && root._winch.waitingForPayload
+            primary:            true
+            text:               qsTr("Payload Attached, Raise")
+            onClicked:          root._winch.payloadAttached()
+        }
+
+        QGCButton {
+            Layout.fillWidth:   true
+            visible:            root._winch !== null && root._winch.sequenceActive
+            text:               root._winch && root._winch.waitingForPayload ? qsTr("Abort Pickup") : qsTr("Abort")
+            onClicked:          root._winch.abortSequence()
         }
 
         QGCLabel {
@@ -492,6 +565,24 @@ ColumnLayout {
                     unitsLabel:         "m"
                     onEditingFinished:  if (acceptableInput) _serialWinchSettings.groundMargin = parseFloat(text)
                 }
+                QGCLabel { text: qsTr("Raise slowly after touchdown") }
+                QGCTextField {
+                    Layout.fillWidth:   true
+                    text:               _serialWinchSettings.clearMeters.toFixed(2)
+                    validator:          DoubleValidator { bottom: 0; top: 5; decimals: 2 }
+                    showUnits:          true
+                    unitsLabel:         "m"
+                    onEditingFinished:  if (acceptableInput) _serialWinchSettings.clearMeters = parseFloat(text)
+                }
+                QGCLabel { text: qsTr("Usable rope (0 = not set)") }
+                QGCTextField {
+                    Layout.fillWidth:   true
+                    text:               _serialWinchSettings.ropeMax.toFixed(1)
+                    validator:          DoubleValidator { bottom: 0; top: 200; decimals: 1 }
+                    showUnits:          true
+                    unitsLabel:         "m"
+                    onEditingFinished:  if (acceptableInput) _serialWinchSettings.ropeMax = parseFloat(text)
+                }
             }
 
             QGCCheckBoxSlider {
@@ -537,7 +628,7 @@ ColumnLayout {
                 Layout.preferredWidth:  root._cardWidth
                 font.pointSize:     ScreenTools.smallFontPointSize
                 opacity:            0.7
-                text:               qsTr("Hook offset is the distance from the rangefinder down to the bottom of the hook when fully raised. Delivery lowers fast to just above the ground, then slowly to touchdown, and runs on the aircraft even if the link drops.")
+                text:               qsTr("Hook offset is the distance from the rangefinder down to the bottom of the hook when fully raised. Delivery waits for the aircraft to hold position, lowers fast to just above the ground, then slowly to touchdown, and runs on the aircraft even if the link drops. Pickup lowers the empty hook and waits for Payload Attached. For missions, add a Winch delivery / pickup item in Plan; it uses these settings.")
             }
         }
 
