@@ -667,6 +667,23 @@ Item {
             if (!checkReadyForSaveUpload(false /* save */)) {
                 return
             }
+            // Nexus serial winch: catch drops the rope cannot reach before they go to the aircraft
+            var winchProblems = _missionController.winchAltitudeProblems()
+            if (winchProblems.length > 0) {
+                mainWindow.showMessageDialog(qsTr("Winch Delivery Height"),
+                                             winchProblems.join("
+
+") + "
+
+" + qsTr("Upload anyway?"),
+                                             Dialog.Yes | Dialog.Cancel,
+                                             function() { uploadAfterChecks() })
+                return
+            }
+            uploadAfterChecks()
+        }
+
+        function uploadAfterChecks() {
             switch (_missionController.sendToVehiclePreCheck()) {
                 case MissionController.SendToVehiclePreCheckStateOk:
                     sendToVehicle()

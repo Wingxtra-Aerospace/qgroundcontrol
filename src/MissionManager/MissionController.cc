@@ -8,6 +8,8 @@
  ****************************************************************************/
 
 #include "MissionController.h"
+
+#include <QtCore/QSettings>
 #include "Vehicle.h"
 #include "MissionManager.h"
 #include "FlightPathSegment.h"
@@ -2739,6 +2741,71 @@ MissionController::SendToVehiclePreCheckState MissionController::sendToVehiclePr
         return SendToVehiclePreCheckStateFirwmareVehicleMismatch;
     }
     return SendToVehiclePreCheckStateOk;
+}
+
+QStringList MissionController::winchAltitudeProblems(void) const
+{
+    // Same keys and defaults as the Settings block in FlyViewWinchControlPanel.qml
+    QSettings settings;
+    settings.beginGroup(QStringLiteral("SerialWinch"));
+    const double ropeMax = settings.value(QStringLiteral("ropeMax"), 0.0).toDouble();
+    const double hookOffset = settings.value(QStringLiteral("hookOffset"), 0.5).toDouble();
+    const double maxHeight = ropeMax + hookOffset;
+
+    QStringList problems;
+    bool ropeWarned = false;
+    VisualMissionItem* lastNav = nullptr;
+    for (int i = 0; i < _visualItems->count(); i++) {
+        VisualMissionItem* item = _visualItems->value<VisualMissionItem*>(i);
+        SimpleMissionItem* simple = qobject_cast<SimpleMissionItem*>(item);
+        if (simple) {
+            const MissionItem& mi = simple->missionItem();
+            const int cmd = mi.command();
+            const int p1 = qRound(mi.param1());
+            const int p2 = qRound(mi.param2());
+            const bool winchItem = (cmd == MAV_CMD_NAV_SCRIPT_TIME && (p1 == 1 || p1 == 2)) ||
+                                   (cmd == MAV_CMD_DO_WINCH && (p2 == 4 || p2 == 9));
+            if (winchItem) {
+                const int seq = item->sequenceNumber();
+                if (ropeMax <= 0) {
+                    if (!ropeWarned) {
+                        problems << tr("The rope length is not set on the winch card, so the aircraft will refuse every winch delivery and pickup.");
+                        ropeWarned = true;
+                    }
+                    continue;
+                }
+                if (!lastNav || lastNav == _visualItems->value<VisualMissionItem*>(0)) {
+                    problems << tr("Item %1: there is no waypoint before this winch item, so the hover position and height are not known.").arg(seq);
+                    continue;
+                }
+                double height = qQNaN();
+                QString basis;
+                SimpleMissionItem* navSimple = qobject_cast<SimpleMissionItem*>(lastNav);
+                if (navSimple && navSimple->altitudeMode() == QGroundControlQmlGlobal::AltitudeModeTerrainFrame) {
+                    height = navSimple->altitude()->rawValue().toDouble();
+                    basis = tr("above terrain");
+                } else if (!qIsNaN(lastNav->terrainAltitude()) && !qIsNaN(lastNav->amslExitAlt())) {
+                    height = lastNav->amslExitAlt() - lastNav->terrainAltitude();
+                    basis = tr("above the terrain data");
+                } else if (navSimple && navSimple->altitudeMode() == QGroundControlQmlGlobal::AltitudeModeRelative) {
+                    height = navSimple->altitude()->rawValue().toDouble();
+                    basis = tr("above takeoff; no terrain data, so the drop point is assumed level with takeoff");
+                }
+                if (qIsNaN(height)) {
+                    problems << tr("Item %1: the hover height above the drop point is not known (no terrain data). Make sure item %2 is no more than %3 m above the ground.")
+                                .arg(seq).arg(lastNav->sequenceNumber()).arg(maxHeight, 0, 'f', 1);
+                } else if (height > maxHeight + 0.05) {
+                    problems << tr("Item %1: the aircraft hovers about %2 m %3 at item %4, but the rope only reaches %5 m (rope length + hook offset). Lower item %4 to %5 m or less, or the aircraft will skip this drop.")
+                                .arg(seq).arg(height, 0, 'f', 1).arg(basis).arg(lastNav->sequenceNumber()).arg(maxHeight, 0, 'f', 1);
+                }
+                continue;
+            }
+        }
+        if (item->specifiesCoordinate() && !item->isStandaloneCoordinate()) {
+            lastNav = item;
+        }
+    }
+    return problems;
 }
 
 QGroundControlQmlGlobal::AltMode MissionController::globalAltitudeMode(void)

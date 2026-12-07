@@ -201,6 +201,10 @@ public:
 
     Q_INVOKABLE SendToVehiclePreCheckState sendToVehiclePreCheck(void);
 
+    /// Nexus serial winch: problems with winch delivery / pickup items, mainly the aircraft hovering higher above
+    /// the drop point than the rope reaches (rope length + hook offset from the winch card). Empty if none.
+    Q_INVOKABLE QStringList winchAltitudeProblems(void) const;
+
     /// Determines if the mission has all data needed to be saved or sent to the vehicle.
     /// IMPORTANT NOTE: The return value is a VisualMissionItem::ReadForSaveState value. It is an int here to work around
     /// a nightmare of circular header dependency problems.
