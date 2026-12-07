@@ -85,6 +85,7 @@ class WinchController : public QObject
     Q_PROPERTY(int      failsafeAction          READ failsafeAction         NOTIFY bridgeStatusChanged)
     Q_PROPERTY(bool     sequenceFromMission     READ sequenceFromMission    NOTIFY bridgeStatusChanged)
     Q_PROPERTY(bool     waitingForPayload       READ waitingForPayload      NOTIFY bridgeStatusChanged)
+    Q_PROPERTY(bool     sequenceIsPickup        READ sequenceIsPickup       NOTIFY bridgeStatusChanged)
 
     Q_PROPERTY(QString  lastCommandText         READ lastCommandText        NOTIFY lastCommandTextChanged)
 
@@ -127,6 +128,7 @@ public:
     bool sequenceActive() const { return _sequenceState != 0 && _sequenceState != 5 && _sequenceState != 9; }
     bool sequenceFromMission() const { return _sequenceFromMission; }
     bool waitingForPayload() const { return _sequenceState == 7; }
+    bool sequenceIsPickup() const { return _lastStartWasPickup; }
     bool rangefinderOk() const { return _rangefinderOk; }
     double rangefinderDistance() const { return _rangefinderDistance; }
     double sequenceTarget() const { return _sequenceTarget; }

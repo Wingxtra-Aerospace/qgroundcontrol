@@ -156,6 +156,9 @@ void WinchController::_handleCtrl(const QByteArray &payload)
         _failsafeAction = static_cast<uint8_t>(payload[4]);
         _rangefinderOk = (flags & 0x02) != 0;
         _sequenceFromMission = (flags & 0x04) != 0;
+        if (_bridgeVersion >= 2) {
+            _lastStartWasPickup = (flags & 0x08) != 0;      // also right for sequences started by a mission
+        }
         _rangefinderDistance = _le16(payload, 5) / 100.0;
         _sequenceTarget = _le16(payload, 7) / 100.0;
         emit bridgeStatusChanged();
@@ -298,6 +301,7 @@ void WinchController::smartLower(double hookOffsetMeters, double marginMeters, b
     _appendCm(args, clearMeters);
     _appendCm(args, ropeMaxMeters);
     _lastStartWasPickup = false;
+    emit bridgeStatusChanged();
     _sendCtrl(WinchTunnel::kCmdSmartLower, args);
     _setLastCommandText(tr("Delivery started on board."));
 }
@@ -313,6 +317,7 @@ void WinchController::pickup(double hookOffsetMeters, double marginMeters, doubl
     _appendCm(args, clearMeters);
     _appendCm(args, ropeMaxMeters);
     _lastStartWasPickup = true;
+    emit bridgeStatusChanged();
     _sendCtrl(WinchTunnel::kCmdPickup, args);
     _setLastCommandText(tr("Pickup started on board."));
 }
@@ -344,5 +349,5 @@ QByteArray WinchController::_deliverySettingsArgs()
 void WinchController::abortSequence()
 {
     _sendCtrl(WinchTunnel::kCmdAbort);
-    _setLastCommandText(tr("Delivery sequence stopped."));
+    _setLastCommandText(_lastStartWasPickup ? tr("Pickup stopped.") : tr("Delivery stopped."));
 }

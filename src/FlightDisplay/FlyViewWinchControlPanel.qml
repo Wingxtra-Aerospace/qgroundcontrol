@@ -64,7 +64,34 @@ ColumnLayout {
         if (!_winch.rangefinderOk) {
             list.push(qsTr("No rangefinder reading: delivery lowers to touchdown only."))
         }
+        if (_serialWinchSettings.ropeMax <= 0) {
+            list.push(qsTr("Rope length not set: delivery and pickup are blocked. Set it in Delivery settings."))
+        } else if (_winch.rangefinderOk && _winch.rangefinderDistance - _serialWinchSettings.hookOffset > _serialWinchSettings.ropeMax + 0.05) {
+            list.push(qsTr("Too high to deliver: descend below %1 m above the ground.").arg(_maxHoverHeight.toFixed(1)))
+        }
         return list
+    }
+
+    // Highest the rangefinder may read and still have the hook reach the ground
+    readonly property real _maxHoverHeight: _serialWinchSettings.ropeMax + _serialWinchSettings.hookOffset
+
+    // Manual lowering: refuse moves that would pay out more than the rope length set
+    function _manualLowerOk(toGround) {
+        var max = _serialWinchSettings.ropeMax
+        if (max <= 0) {
+            return true
+        }
+        var tooFar = toGround
+            ? (_winch.rangefinderOk && _winch.rangefinderDistance - _serialWinchSettings.hookOffset > max + 0.05)
+            : (_winch.ropeLength + _serialWinchSettings.stepMeters > max + 0.05)
+        if (tooFar) {
+            mainWindow.showMessageDialog(qsTr("Winch"),
+                                         toGround ? qsTr("The ground is further below than the %1 m of rope. Descend first.").arg(max.toFixed(1))
+                                                  : qsTr("That would pay out more than the %1 m of rope.").arg(max.toFixed(1)),
+                                         Dialog.Ok)
+            return false
+        }
+        return true
     }
 
     property bool _showDeliverySettings: false
@@ -81,7 +108,7 @@ ColumnLayout {
         property bool   autoRaise:      true
         property int    dwellSec:       3
         property real   clearMeters:    1.0     // raised slowly after touchdown so the hook clears the package
-        property real   ropeMax:        0       // usable rope, 0 = not set (no reach check)
+        property real   ropeMax:        0       // rope that may be paid out, 0 = not set (deliveries blocked)
         // WinchController reads these keys too, and sends them to the bridge for mission deliveries
     }
 
@@ -95,11 +122,13 @@ ColumnLayout {
         if (v && v.flying && speed > 1.0) {
             refuse.push(qsTr("The aircraft is moving at %1 m/s. Hold position over the drop point first.").arg(speed.toFixed(1)))
         }
-        if (_winch.rangefinderOk && _serialWinchSettings.ropeMax > 0) {
+        if (_serialWinchSettings.ropeMax <= 0) {
+            refuse.push(qsTr("Set the rope length in Delivery settings first: it is the most rope the winch may pay out."))
+        } else if (_winch.rangefinderOk) {
             var reach = _winch.rangefinderDistance - _serialWinchSettings.hookOffset
             if (reach > _serialWinchSettings.ropeMax + 0.05) {
-                refuse.push(qsTr("The ground is %1 m below the hook, but the rope only reaches %2 m. Descend first.")
-                            .arg(reach.toFixed(1)).arg(_serialWinchSettings.ropeMax.toFixed(1)))
+                refuse.push(qsTr("The ground is %1 m below the hook, but the rope only reaches %2 m. Descend below %3 m above the ground first.")
+                            .arg(reach.toFixed(1)).arg(_serialWinchSettings.ropeMax.toFixed(1)).arg(_maxHoverHeight.toFixed(1)))
             }
         }
         if (refuse.length > 0) {
@@ -389,7 +418,9 @@ ColumnLayout {
             QGCButton {
                 Layout.fillWidth:       true
                 Layout.preferredWidth:  2
-                text:               root._winch && root._winch.sequenceActive ? qsTr("STOP DELIVERY") : qsTr("STOP")
+                text:               root._winch && root._winch.sequenceActive
+                                        ? (root._winch.sequenceIsPickup ? qsTr("STOP PICKUP") : qsTr("STOP DELIVERY"))
+                                        : qsTr("STOP")
                 fontWeight:         Font.Bold
                 pointSize:          ScreenTools.mediumFontPointSize
                 heightFactor:       0.8
@@ -432,7 +463,7 @@ ColumnLayout {
             QGCButton {
                 text:       "▼ " + qsTr("Lower")
                 enabled:    root._winchData
-                onClicked:  root._winch.lowerBy(_serialWinchSettings.stepMeters)
+                onClicked:  if (root._manualLowerOk(false)) root._winch.lowerBy(_serialWinchSettings.stepMeters)
             }
 
             Repeater {
@@ -461,7 +492,7 @@ ColumnLayout {
                 Layout.fillWidth:   true
                 text:               qsTr("Lower to Ground")
                 enabled:            root._winchData
-                onClicked:          root._winch.lowerToGround()
+                onClicked:          if (root._manualLowerOk(true)) root._winch.lowerToGround()
             }
             QGCButton {
                 Layout.fillWidth:   true
@@ -506,7 +537,7 @@ ColumnLayout {
         QGCButton {
             Layout.fillWidth:   true
             visible:            root._winch !== null && root._winch.sequenceActive
-            text:               root._winch && root._winch.waitingForPayload ? qsTr("Abort Pickup") : qsTr("Abort")
+            text:               root._winch && root._winch.sequenceIsPickup ? qsTr("Abort Pickup") : qsTr("Abort Delivery")
             onClicked:          root._winch.abortSequence()
         }
 
@@ -574,7 +605,7 @@ ColumnLayout {
                     unitsLabel:         "m"
                     onEditingFinished:  if (acceptableInput) _serialWinchSettings.clearMeters = parseFloat(text)
                 }
-                QGCLabel { text: qsTr("Usable rope (0 = not set)") }
+                QGCLabel { text: qsTr("Rope length") }
                 QGCTextField {
                     Layout.fillWidth:   true
                     text:               _serialWinchSettings.ropeMax.toFixed(1)
@@ -583,6 +614,17 @@ ColumnLayout {
                     unitsLabel:         "m"
                     onEditingFinished:  if (acceptableInput) _serialWinchSettings.ropeMax = parseFloat(text)
                 }
+            }
+
+            QGCLabel {
+                Layout.fillWidth:       true
+                wrapMode:               Text.WordWrap
+                Layout.preferredWidth:  root._cardWidth
+                font.pointSize:         ScreenTools.smallFontPointSize
+                color:                  _serialWinchSettings.ropeMax > 0 ? root._pal.text : root._pal.warningText
+                text: _serialWinchSettings.ropeMax > 0
+                      ? qsTr("Hover no higher than %1 m above the drop point (rope length + hook offset). In a mission, set the waypoint before the winch item to that height or lower.").arg(root._maxHoverHeight.toFixed(1))
+                      : qsTr("Set the rope length: the most rope the winch may pay out. Delivery and pickup stay blocked until it is set.")
             }
 
             QGCCheckBoxSlider {

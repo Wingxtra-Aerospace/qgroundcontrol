@@ -240,6 +240,8 @@ class Bridge:
         flags = (1 if now_ms() - self.winch_last < 2000 else 0) | (2 if self.rangefinder_ok() else 0)
         if self.seq_mission and self.running():
             flags |= 4
+        if self.seq_pickup:
+            flags |= 8                      # the last sequence is a pickup
         rf_cm = min(65535, int(self.rf_distance * 100)) if self.rangefinder_ok() else 0
         target_cm = max(0, min(65535, int(self.seq_target * 100)))
         data = struct.pack("<BBBBBHH", 0x81, VERSION, flags, self.seq, self.args.failsafe_action, rf_cm, target_cm)
@@ -334,6 +336,9 @@ class Bridge:
         self.seq_clear = c["clear"] if clear is None else clear
         self.seq_rope_max = c["rope_max"] if rope_max is None else rope_max
         self.seq_attach_wait_ms = int(attach_wait_s * 1000)
+        if self.seq_rope_max <= 0:
+            self.say(SEV_WARNING, "rope length not set (Nexus winch card or --rope-max), sequence not started")
+            return False
         self.seq_target = 0.0
         self.moving_warned = False
         self.seq_settled_since = None
@@ -379,6 +384,11 @@ class Bridge:
                 self.say(SEV_WARNING, f"aircraft moving {self.speed:.1f}m/s with {self.rope_len:.1f}m of rope out")
         elif self.speed < SETTLE_SPEED:
             self.moving_warned = False
+
+        # never pay out more rope than is available, whatever the rangefinder said
+        touched = st in (ST_BOTTOM, ST_TOO_LIGHT)
+        if self.seq in (SEQ_FAST, SEQ_GROUND) and not touched and self.seq_rope_max > 0 and                 self.rope_len >= self.seq_rope_max - 0.05:
+            return self.seq_fail(f"rope limit {self.seq_rope_max:.1f}m reached before touchdown")
 
         if self.seq == SEQ_SETTLE:
             if self.speed < SETTLE_SPEED:
@@ -683,7 +693,7 @@ def main():
     p.add_argument("--margin", type=float, default=0.5, help="m, fast lowering stops this far above the ground")
     p.add_argument("--dwell", type=float, default=3, help="s, wait at touchdown before raising")
     p.add_argument("--clear", type=float, default=1.0, help="m raised slowly after touchdown so the hook clears the package (0 off)")
-    p.add_argument("--rope-max", type=float, default=0, help="m of usable rope, deliveries refuse ground further than this (0 no check)")
+    p.add_argument("--rope-max", type=float, default=0, help="m of rope the winch may pay out; sequences are refused until it is set (Nexus sets it when connected)")
     args = p.parse_args()
     try:
         Bridge(args).run()

@@ -1087,7 +1087,7 @@
             "id":                   42702,
             "rawName":              "MAV_CMD_NAV_SCRIPT_TIME",
             "friendlyName":         "Winch delivery / pickup",
-            "description":          "Nexus serial winch. The aircraft holds position while the winch delivers or picks up, then the mission continues. Delivery: lower to touchdown, wait, raise slowly to clear the hook, raise fully. Pickup: lower the empty hook, wait for the payload, then raise.",
+            "description":          "Nexus serial winch. The aircraft holds position at the previous waypoint's altitude while the winch delivers or picks up, then the mission continues. That waypoint must be no higher above the drop point than the rope length plus hook offset set on the winch card. Delivery: lower to touchdown, wait, raise slowly to clear the hook, raise fully. Pickup: lower the empty hook, wait for the payload, then raise.",
             "specifiesCoordinate":  false,
             "friendlyEdit":         true,
             "category":             "Basic",

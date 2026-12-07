@@ -33,7 +33,7 @@ Parameters created by the script:
 | `NXW_DWELL` | 3 | s, wait at touchdown before raising |
 | `NXW_AUTO_RS` | 1 | raise after a delivery touchdown |
 | `NXW_CLR_LEN` | 1.0 | m raised slowly after touchdown so the hook clears the package (0 off) |
-| `NXW_ROPE_MAX` | 0 | m of usable rope; deliveries refuse ground further than this (0 no check) |
+| `NXW_ROPE_MAX` | 0 | m of rope the winch may pay out. Required: sequences are refused until it is set. Ground further than this is refused and lowering stops when it is reached |
 
 The last six are copied from the Nexus winch card whenever Nexus is connected, so missions flown
 without a link use the values last set in Nexus.
@@ -53,11 +53,18 @@ connected). The bridge uses component id 169 (`MAV_COMP_ID_WINCH`).
 
 ## Delivery and pickup
 
-**Start Delivery** in Nexus checks the aircraft is holding position (under 1 m/s) and, if a usable
-rope length is set, that the rope reaches the ground. Then the bridge runs on board:
+**Rope length** (winch card, Delivery settings) is the most rope the winch may pay out. Delivery
+and pickup are blocked until it is set. The highest you can hover and still reach the ground is
+`rope length + hook offset` above the drop point; the card shows it, and in a mission the waypoint
+before the winch item must be at that height or lower (the aircraft holds at that waypoint's
+altitude while the winch works).
+
+**Start Delivery** in Nexus checks the aircraft is holding position (under 1 m/s) and that the rope
+reaches the ground. Then the bridge runs on board:
 
 1. Wait for the aircraft to hold position (below 0.5 m/s for 1.5 s, up to 20 s).
-2. Refuse if the ground is further below the hook than the usable rope.
+2. Refuse if the ground is further below the hook than the rope length. While lowering, stop at
+   the rope length even without a rangefinder reading.
 3. Lower fast to `rangefinder height − hook offset − margin`.
 4. Lower until touchdown (winch status "touched down" / "too light to lower").
 5. Wait (default 3 s) for the hook to release.

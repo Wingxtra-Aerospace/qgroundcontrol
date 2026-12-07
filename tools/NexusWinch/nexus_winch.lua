@@ -18,7 +18,8 @@
                            0x06 payload attached (pickup continues with the raise)
                          status, here -> Nexus, 1 Hz:
                            0x81 [ver][flags][seq][fs_act][rf_cm u16][target_cm u16]
-                                flags bit0 winch seen, bit1 rangefinder ok, bit2 started by mission
+                                flags bit0 winch seen, bit1 rangefinder ok, bit2 started by mission,
+                                      bit3 the last sequence is a pickup
 
   Standard MAVLink, so missions and other ground stations can use the winch too:
     MAV_CMD_DO_WINCH (42600) in a mission or as COMMAND_LONG. Action (param2):
@@ -55,7 +56,8 @@
     NXW_DWELL    3     s, wait at touchdown before raising
     NXW_AUTO_RS  1     raise after a delivery touchdown
     NXW_CLR_LEN  1.0   m raised slowly after touchdown so the hook clears the package (0 off)
-    NXW_ROPE_MAX 0     m of usable rope; deliveries refuse ground further than this (0 no check)
+    NXW_ROPE_MAX 0     m of rope the winch may pay out; sequences are refused until it is set, refuse
+                       ground further than this and stop lowering when it is reached
 --]]
 
 local VERSION = 2
@@ -360,6 +362,7 @@ local function send_status()
   if now_ms() - winch_last_ms < 2000 then flags = flags | 1 end
   if rf_ok then flags = flags | 2 end
   if seq_mission and seq_running() then flags = flags | 4 end
+  if seq_pickup then flags = flags | 8 end
   local target_cm = math.floor(seq_target * 100)
   if target_cm < 0 then target_cm = 0 elseif target_cm > 65535 then target_cm = 65535 end
   local data = string.pack("<BBBBBI2I2", 0x81, VERSION, flags, seq, NXW_FS_ACT:get(), rf_cm, target_cm)
@@ -464,6 +467,10 @@ local function seq_start(opts)
   seq_clear = opts.clear or NXW_CLR_LEN:get()
   seq_rope_max = opts.rope_max or NXW_ROPE_MAX:get()
   seq_attach_wait_ms = math.floor((opts.attach_wait_s or 0) * 1000)
+  if seq_rope_max <= 0 then
+    say(MAV_SEVERITY_WARNING, "rope length not set (Nexus winch card or NXW_ROPE_MAX), sequence not started")
+    return false
+  end
   seq_target = 0
   moving_warned = false
   seq_settled_since = nil
@@ -511,6 +518,13 @@ local function seq_update()
     end
   elseif speed < SETTLE_SPEED then
     moving_warned = false
+  end
+
+  -- never pay out more rope than is available, whatever the rangefinder said
+  local touched = winch_status == ST_BOTTOM or winch_status == ST_TOO_LIGHT
+  if (seq == SEQ_FAST or seq == SEQ_GROUND) and not touched and seq_rope_max > 0 and rope_len >= seq_rope_max - 0.05 then
+    seq_fail(string.format("rope limit %.1fm reached before touchdown", seq_rope_max))
+    return
   end
 
   if seq == SEQ_SETTLE then
