@@ -115,9 +115,15 @@ aircraft moves faster than 2 m/s with rope out, the bridge warns once.
 
 ## Things to confirm on the real winch
 
-- The speed register write (function 0x10, `EB 10 01 C3 5C 01 02 [rpm:2] [crc:2]` for 50012) and read
-  (function 0x04, `EB 04 01 C3 5C 02 [crc:2]`) are built from the protocol's layouts; on the bench,
-  check there is no "speed control off" warning and that the speed changes.
+- Speed register write (function 0x10): confirmed against the manufacturer's examples; both
+  bridges produce them byte for byte, e.g. 50012 = 114 RPM is `EB 10 01 C3 5C 01 02 00 72 EF 40`
+  and 50013 = 40 RPM is `EB 10 01 C3 5D 01 02 00 28 14 FD`.
+- Speed register read (function 0x04, `EB 04 01 C3 5C 02 [crc:2]`): not yet confirmed. The bridges
+  read before writing and read back after; if the winch does not answer, they warn "speed control
+  off" and never write the speed.
+- The manufacturer has not used speed changes in a delivery like this and cannot rule out
+  problems: bench test before flying (speed 0 keeps the old behaviour). On the bench, check there
+  is no "speed control off" warning and that the speed visibly changes.
 - Whether the winch stores the speed in flash on every write (four writes per delivery with a slow
   speed set).
 
